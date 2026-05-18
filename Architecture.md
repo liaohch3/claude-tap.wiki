@@ -28,7 +28,7 @@ flowchart LR
 | 模块 | 文件 | 责任 |
 | --- | --- | --- |
 | CLI 入口 | [`claude_tap/cli.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/cli.py) | 解析 `--tap-*` 参数，选择 client，启动代理和子进程 |
-| Client 配置 | [`CLIENT_CONFIGS`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/cli.py) | 定义每个 agent 的命令、base URL env、默认 target、默认 proxy mode |
+| Client 配置 | [`CLIENT_CONFIGS`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/cli.py#L113) | 定义每个 agent 的命令、base URL env、默认 target、默认 proxy mode |
 | Reverse proxy | [`claude_tap/proxy.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/proxy.py) | 接收本地 base URL 流量，转发到真实 upstream 并记录 |
 | Forward proxy | [`claude_tap/forward_proxy.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/forward_proxy.py) | 通过 `HTTPS_PROXY` 和本地 CA 做 CONNECT/TLS termination |
 | WebSocket proxy | [`claude_tap/ws_proxy.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/ws_proxy.py) | 代理并重建 WebSocket 请求/响应上下文 |
@@ -37,6 +37,8 @@ flowchart LR
 | Viewer 生成 | [`claude_tap/viewer.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/viewer.py) | 把 JSONL 嵌入 HTML，并对多 provider schema 做归一化 |
 | Live viewer | [`claude_tap/live.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/live.py) | 本地 SSE server，实时推送新增 trace 记录 |
 | Export | [`claude_tap/export.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/export.py) | 将已有 JSONL 导出为 Markdown、JSON 或 HTML |
+| 证书生成 | [`claude_tap/certs.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/certs.py) | 生成 forward proxy 的本地 CA 和站点证书 |
+| Cursor 导入 | [`claude_tap/cursor_transcript.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/cursor_transcript.py) | 从 Cursor 本地 transcript 导入可读对话记录 |
 
 ## Reverse proxy
 

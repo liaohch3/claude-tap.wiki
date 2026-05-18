@@ -45,15 +45,19 @@
 
 在 [`claude_tap/cli.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/cli.py) 里增加 client 配置：
 
-- `cmd`
-- `label`
-- `install_url`
-- `base_url_env`
-- `base_url_suffix`
-- `default_target`
-- `extra_base_url_envs`
-- `strip_path_prefix`
-- `default_proxy_mode`
+- `cmd`：客户端命令名
+- `label`：显示名称
+- `install_url`：安装指引 URL
+- `base_url_env`：控制 base URL 的环境变量
+- `base_url_suffix`：追加到 `http://127.0.0.1:{port}` 后的路径（如 `/v1`）
+- `default_target`：默认上游地址
+- `extra_base_url_envs`：需要同时注入的额外 base URL 环境变量
+- `nesting_env_keys`：启动子进程前需要清除的环境变量（防止嵌套检测）
+- `inject_settings_env`：是否需要把 env 复制进 CLI 配置 payload
+- `base_url_config_key`：是否需要通过 CLI 参数同时传入 base URL（如 Codex 的 `-c openai_base_url="..."`）
+- `strip_path_prefix`：转发时要剥除的路径前缀
+- `strip_path_prefix_unless_target_contains`：当 target URL 包含指定字符串时跳过剥除（如 Codex API key 模式不剥除 `/v1`）
+- `default_proxy_mode`：默认代理模式，`"reverse"` 或 `"forward"`
 
 如果客户端有特殊启动行为，例如 Hermes gateway daemon，需要在启动参数层做显式处理。
 

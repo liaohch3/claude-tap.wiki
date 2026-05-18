@@ -37,7 +37,7 @@ Codex CLI 有两种常见认证路径：
 - API key：上游是 `https://api.openai.com`
 - ChatGPT OAuth：上游是 `https://chatgpt.com/backend-api/codex`
 
-OAuth 模式下请求路径需要特殊处理：客户端可能发 `/v1/responses`，但上游 target 已经是 Codex backend，因此需要 strip `/v1`。
+OAuth 模式下请求路径需要特殊处理：客户端可能发 `/v1/responses`，但上游 target 已经是 Codex backend，因此需要 strip `/v1`。这通过 `strip_path_prefix="/v1"` 配合 `strip_path_prefix_unless_target_contains=("api.openai.com",)` 实现——当 target 是 `api.openai.com` 时不剥除（保持 `/v1/responses`），其余情况（如 OAuth backend）才剥除。
 
 Codex 还可能使用 WebSocket。`claude-tap` 会记录 `ws_events`，并尝试重建 request body 和 response body，让 viewer 能看到 `instructions`、`input`、`tools`、`output` 和 usage。
 
