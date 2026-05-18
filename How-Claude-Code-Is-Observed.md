@@ -19,6 +19,19 @@
 
 差异只体现在 ClientConfig 的参数值上。
 
+### 默认代理模式如何按 Agent 区分
+
+`--tap-proxy-mode` 不传时，`claude-tap` 会使用每个 `ClientConfig` 里的 `default_proxy_mode`。选择规则不是看品牌名，而是看这个 agent 的网络形态：能稳定改写单一 base URL 的用 reverse；多 provider、多 endpoint 或没有可靠 base URL override 的用 forward。
+
+| 默认模式 | Agents | 选择原因 |
+| --- | --- | --- |
+| **Reverse proxy** | `claude`, `codex`, `kimi` | 单一 provider，并且分别有可靠的 `ANTHROPIC_BASE_URL`、`OPENAI_BASE_URL`、`KIMI_BASE_URL` |
+| **Forward proxy** | `gemini`, `opencode`, `pi`, `hermes`, `cursor`, `qoder` | 多 provider、多 endpoint，或者客户端没有可靠的单一 base URL override |
+
+用户可以用 `--tap-proxy-mode reverse` 或 `--tap-proxy-mode forward` 显式覆盖默认值。
+
+**容易混淆的一点：Codex 默认仍是 reverse proxy。** Codex OAuth 模式下 target 会自动切到 `https://chatgpt.com/backend-api/codex`，并且可能使用 WebSocket transport；但 WebSocket 是传输方式，不是代理模式。此时 `claude-tap` 仍然通过 `OPENAI_BASE_URL=http://127.0.0.1:<port>/v1` 把 Codex 引到本地 reverse proxy，再由本地代理转发到 ChatGPT Codex backend。
+
 ---
 
 ## 两种代理模式的工作原理
