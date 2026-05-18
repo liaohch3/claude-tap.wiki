@@ -20,7 +20,8 @@
 4. [[当前支持 Agent 横向对比|Agent-Comparison]]
 5. [[如何阅读一份 Trace|Reading-Traces]]
 6. [[新增 Agent 支持方法论|Adding-New-Agent]]
-7. [[案例笔记|Case-Studies]]
+7. [[使用 Q&A|FAQ]]
+8. [[案例笔记|Case-Studies]]
 
 ## 一句话理解项目
 

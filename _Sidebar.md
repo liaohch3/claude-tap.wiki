@@ -7,4 +7,5 @@
 - [[当前支持 Agent 横向对比|Agent-Comparison]]
 - [[如何阅读一份 Trace|Reading-Traces]]
 - [[新增 Agent 支持方法论|Adding-New-Agent]]
+- [[使用 Q&A|FAQ]]
 - [[案例笔记|Case-Studies]]
