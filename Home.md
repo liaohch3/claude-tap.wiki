@@ -16,12 +16,13 @@
 
 1. [[项目产品介绍|Product-Overview]]
 2. [[项目架构介绍|Architecture]]
-3. [[Claude Code 上下文管理|Claude-Code-Context]]
-4. [[当前支持 Agent 横向对比|Agent-Comparison]]
-5. [[如何阅读一份 Trace|Reading-Traces]]
-6. [[新增 Agent 支持方法论|Adding-New-Agent]]
-7. [[使用 Q&A|FAQ]]
-8. [[案例笔记|Case-Studies]]
+3. [[claude-tap 如何观察 Claude Code|How-Claude-Code-Is-Observed]]
+4. [[Claude Code 上下文管理|Claude-Code-Context]]
+5. [[当前支持 Agent 横向对比|Agent-Comparison]]
+6. [[如何阅读一份 Trace|Reading-Traces]]
+7. [[新增 Agent 支持方法论|Adding-New-Agent]]
+8. [[使用 Q&A|FAQ]]
+9. [[案例笔记|Case-Studies]]
 
 ## 一句话理解项目
 
