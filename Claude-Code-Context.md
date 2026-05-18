@@ -1,93 +1,214 @@
 # Claude Code 上下文管理
 
-这一页从 `claude-tap` 能观察到的 HTTP 请求出发，解释 Claude Code 的上下文是如何进入模型请求的。这里说的“上下文”不是抽象概念，而是实际出现在 `/v1/messages` 请求体里的字段。
+本文以一次真实的 Claude Code 会话为例——**用 Claude Code 学习 claude-tap 项目**——来介绍 Claude Code 的上下文管理方式。本文所有数据来自 `trace_205814.jsonl`，由 `claude-tap` 在 2026-05-18 捕获，共 24 轮请求，模型为 `aws.claude-opus-4.6`。
 
-## Claude Code 的典型请求结构
+如果你还不了解这些数据是怎么拿到的，请先看 [[观察机制详解|How-Claude-Code-Is-Observed]]。
 
-Claude Code 使用 Anthropic Messages API 风格。一个请求通常包含：
+## 一次请求里模型看到了什么
 
-| 字段 | 含义 |
-| --- | --- |
-| `model` | 本轮使用的模型 |
-| `system` | 系统提示词，可能是字符串或分块列表 |
-| `messages` | 对话历史、用户输入、工具结果 |
-| `tools` | 暴露给模型的工具 schema |
-| `tool_choice` | 工具选择策略 |
-| `stream` | 是否使用 SSE 流式响应 |
-| `metadata` | 客户端附加元数据 |
+Claude Code 使用 Anthropic Messages API。每一轮请求发送到 `/v1/messages`，请求体包含以下核心字段：
 
-在 viewer 里，最值得看的几个区域是 System Prompt、Messages、Tools、Response、Token Usage 和 Diff。
-
-## 一轮对话里模型看到了什么
-
-一次普通用户输入进入 Claude Code 后，真实请求里通常会有三类上下文：
-
-1. 系统层上下文：Claude Code 自己的运行规则、工具使用规则、安全约束、工作区说明。
-2. 对话层上下文：用户历史输入、assistant 历史输出、当前用户输入。
-3. 工具层上下文：工具名称、描述、参数 schema，以及上一轮工具调用结果。
-
-`claude-tap` 的价值在于把这三类东西放到同一个 viewer 里。很多时候 agent “没按预期做事”，不是模型能力问题，而是某段上下文根本没有进入请求。
-
-## Tool use 和 tool result
-
-Claude Code 的工具调用通常分两步：
-
-```mermaid
-sequenceDiagram
-    participant User
-    participant ClaudeCode as Claude Code
-    participant Model
-    participant Tool
-
-    User->>ClaudeCode: 提出任务
-    ClaudeCode->>Model: system + messages + tools
-    Model-->>ClaudeCode: assistant content: tool_use
-    ClaudeCode->>Tool: 执行工具
-    Tool-->>ClaudeCode: 工具结果
-    ClaudeCode->>Model: messages + tool_result
-    Model-->>ClaudeCode: 最终回答或继续 tool_use
+```json
+{
+  "model": "aws.claude-opus-4.6",
+  "system": [...],       // 系统提示词（分块）
+  "messages": [...],     // 对话历史 + 用户输入 + 工具结果
+  "tools": [...],        // 暴露给模型的工具 schema
+  "stream": true         // 几乎总是流式
+}
 ```
 
-在 trace 里可以重点检查：
+在本次 trace 的 Turn 1 中，这些字段的实际规模是：
 
-- assistant response 是否包含 `tool_use` block。
-- 下一条请求的 `messages` 是否包含对应 `tool_result`。
-- `tool_use_id` 是否能和工具结果对上。
-- 工具输出是否过长，导致 token 明显增加。
+| 字段 | 内容 |
+| --- | --- |
+| `system` | 3 个 block，共 ~27KB |
+| `messages` | 119 条消息 |
+| `tools` | 26 个工具 |
+| `stream` | true |
 
-## 多轮上下文如何增长
+## System Prompt 的三层结构
 
-多轮对话不是只发送“最新一句”。一般会把历史 messages 带入下一轮请求，至少包括对当前任务有用的对话、工具调用和工具结果。
+`system` 字段不是一个字符串，而是一个分块列表。在本次 trace 中有 3 个 block：
 
-观察方式：
+### Block [0]：计费标识（81 字符）
 
-- 打开第 N 轮和第 N+1 轮。
-- 使用 viewer 的 structural diff。
-- 看 Messages 区域新增了什么。
-- 看 System Prompt 和 Tools 是否稳定。
-- 看 Token Usage 是否随历史增长而上升。
+```
+x-anthropic-billing-header: cc_version=2.1.143.f0a; cc_entrypoint=cli; cch=0ce6a;
+```
 
-如果 diff 显示历史消息没有按预期进入下一轮，就要检查客户端自己的上下文裁剪策略、继续会话参数，以及是否发生了新的会话启动。
+这不是给模型看的提示词，而是 Claude Code 客户端注入的内部计费标识。它告诉 API 这个请求来自 CLI、哪个版本。
 
-## Token 与 cache
+### Block [1]：角色声明（57 字符）
 
-viewer 会展示：
+```
+You are Claude Code, Anthropic's official CLI for Claude.
+```
 
-- input tokens
-- output tokens
-- cache read tokens
-- cache creation tokens
+一句话定义角色。设置了 `cache_control: { type: "ephemeral" }`。
 
-这些来自 API response 的 usage 字段，并经过 `claude_tap/usage.py` 做统一归一化。
+### Block [2]：完整行为规则（26,868 字符）
 
-需要注意：viewer 顶部统计是已捕获请求的累计 input + output token，不等同于 Claude Code UI 里 `/context` 显示的当前上下文占用。
+这是真正的系统提示词主体，包含：
 
-## 用 trace 分析 Claude Code 行为的路径
+- 安全约束（什么可以做、什么拒绝）
+- 工具使用规则
+- 代码编写规范（不加多余注释、不引入不必要抽象）
+- 通信风格（简洁、不用 emoji、直接给结果）
+- Git 操作规范
+- 环境信息（OS、shell、模型名称、当前日期）
+- 内存系统使用说明
 
-1. 先看 System Prompt：确认规则是否注入。
-2. 再看 Messages：确认用户任务、历史对话和工具结果是否存在。
-3. 再看 Tools：确认模型是否真的拿到了预期工具。
-4. 再看 Response：确认模型选择了文本还是工具调用。
-5. 最后看 Diff 和 Token：判断变化来自哪里。
+同样设置了 `cache_control: { type: "ephemeral" }`。
 
-这比直接看终端输出可靠得多，因为终端输出是结果，trace 才是模型当时实际看到的输入。
+**关键观察**：整个 system prompt 在 24 轮中**从未变化**——同一会话内，系统提示词是稳定的。变化发生在 `messages` 里。
+
+## Messages：用户输入在哪里
+
+`messages` 是对话历史的线性列表，包含三种角色：
+
+- `user`：用户输入 + system-reminder 注入 + 工具结果
+- `assistant`：模型回复（text + thinking + tool_use）
+
+### 首条 user message 的实际内容
+
+在本次 trace 中，Turn 1 的首条 user message 包含 3 个 text block：
+
+| Block | 长度 | 实际内容 |
+| --- | --- | --- |
+| [0] | 7,554 chars | `<system-reminder>` 标签：可用的 Skills 列表 |
+| [1] | 1,061 chars | `<system-reminder>` 标签：CLAUDE.md 项目指令、当前日期 |
+| [2] | 12 chars | **真正的用户输入**：`你看下我这个项目是做啥的` |
+
+这说明 Claude Code 会把运行时上下文（skills、CLAUDE.md、项目配置）作为 `<system-reminder>` 标签注入到第一条 user message 里，而不是放在 system prompt 中。用户实际输入的文字只有最后一小段。
+
+## Tool Use 和 Tool Result 的回填
+
+### Turn 1 的模型响应
+
+模型返回了 3 个 content block：
+
+```
+[0] thinking: "The user wants me to explain how claude-tap observes..."
+[1] text: "让我从源码层面给你讲清楚 claude-tap 是怎么观察 Claude Code 的。"
+[2] tool_use: name=Read, input={file_path: "...cli.py", offset: 114, limit: 12}
+```
+
+模型先思考（thinking），然后给出一段面向用户的文本，最后调用 `Read` 工具读取源码。
+
+### Turn 2 的 messages 增长
+
+Turn 2 的请求里，`messages` 从 119 增长到 121——新增了 2 条：
+
+1. **assistant message**：包含 Turn 1 的 text + tool_use（完整回填）
+2. **user message**：包含 `tool_result`，内容是 Read 工具返回的文件片段
+
+```
+assistant: "让我从源码层面给你讲清楚..."
+           tool_use: Read({file_path: "cli.py", offset: 114})
+
+user:      tool_result for toolu_bdrk_01RGPvN6PESzEvmYFxh2UTAp
+           content: "114  CLIENT_CONFIGS: dict[str, ClientConfig] = {\n115    \"claude\": ..."
+```
+
+**规律**：每一轮工具调用，messages 增加 2 条（assistant 的 tool_use + user 的 tool_result）。如果一轮有多个 tool_use，它们会打包在同一条 assistant message 里，对应的 tool_result 也打包在同一条 user message 里。
+
+## Messages 增长的完整轨迹
+
+| Turn | messages 数 | 增长原因 |
+| --- | --- | --- |
+| 1 | 119 | 初始对话历史（前几轮的完整上下文） |
+| 2 | 121 | +2: assistant(text+tool_use) + user(tool_result) |
+| 3 | 123 | +2: 同上 |
+| 4 | 125 | +2: 同上 |
+| ... | ... | 每轮稳定 +2 |
+| 8 | 133 | Turn 7 的工具结果 + Turn 8 assistant 纯 text 回复 |
+| 9 | 135 | **用户发了新消息**（recap request），+2 |
+| 24 | 163 | 稳定累积到 163 条 |
+
+**关键发现**：messages 只增不减。Claude Code 在同一会话内不会主动裁剪历史。这就是为什么 token 用量会随对话推进而增长。
+
+## Token 与 Cache 的真实行为
+
+这是本次 trace 最有教育意义的部分。来看 token 用量变化：
+
+| Turn | input_tokens | cache_read | cache_create | output | 解读 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 74,600 | 19,997 | 6,112 | 173 | 首轮：大量 input 被计费，部分命中已有 cache |
+| 2 | **1** | 19,997 | **81,065** | 103 | 新上下文被大量写入 cache |
+| 3 | **1** | **101,062** | 1,392 | 103 | 几乎全部命中 cache！ |
+| 8 | 1 | 106,676 | 621 | **1,493** | 长 text 回复（wiki 内容生成） |
+| 9 | **82,758** | 26,109 | 0 | 74 | 用户新消息触发 cache miss |
+| 10 | 82,732 | 19,997 | 6,112 | **4,404** | 大 output（写 wiki 文件） |
+| 20 | 1 | 119,113 | 681 | **5,000** | 最大 output（大文件写入） |
+
+**几个关键观察**：
+
+1. **input_tokens = 1 的含义**：从 Turn 2 开始几乎每轮 input 都是 1。这不是说请求只有 1 个 token——而是说"未被 cache 命中的新增 input 只有 1 个 token"。真正的 input 上下文在 cache_read + cache_create 里。
+2. **Cache 的命中模式**：当上下文稳定（只新增 tool_result）时，cache_read 高、cache_create 低。当发生大变化（用户新消息、大文件写入）时，cache 需要重建（cache_create 暴涨、cache_read 下降）。
+3. **Turn 9 的 cache miss**：用户在 Turn 8 之后离开又回来，触发了一个 recap（`The user stepped away and is coming back. Recap in under 40 words...`）。这条新消息导致缓存结构变化，input_tokens 从 1 跳到 82,758。
+
+## Tools：26 个工具暴露给模型
+
+Claude Code 在每一轮都传递完整的 26 个工具 schema：
+
+```
+Agent, AskUserQuestion, Bash, CronCreate, CronDelete, CronList, Edit,
+EnterPlanMode, EnterWorktree, ExitPlanMode, ExitWorktree, Monitor,
+NotebookEdit, PushNotification, Read, ScheduleWakeup, Skill,
+TaskCreate, TaskGet, TaskList, TaskOutput, TaskStop, TaskUpdate,
+WebFetch, WebSearch, Write
+```
+
+**观察**：
+- Tools 列表在整个会话中**不变**——所有 26 个工具每轮都传。
+- 这是 token 的固定开销。工具 schema 带有完整的参数描述和 JSON Schema，占不少 token。
+- 模型不是所有工具都会用到——本次会话主要用了 `Read`、`Bash`、`Write`、`Edit`、`WebFetch`。
+
+## 响应结构：thinking + text + tool_use
+
+模型的 response content 是一个 block 列表，可能包含：
+
+| Block type | 含义 | 本次出现 |
+| --- | --- | --- |
+| `thinking` | 模型内部推理（用户可见但不回填到下轮 messages） | Turn 1, 9, 10 |
+| `text` | 面向用户的文本输出 | 大多数 turn |
+| `tool_use` | 工具调用请求 | 大多数 turn |
+
+**Thinking 不是每轮都有**。在本次 trace 中，24 轮里只有 3 轮有 thinking（Turn 1, 9, 10）。这些恰好是需要"重新理解意图"的时刻——首轮、用户回来、大任务开始。工具连续调用阶段（Turn 2-7, 11-24）模型直接输出 tool_use，不加 thinking。
+
+## 用 Trace 调试行为的实际路径
+
+以本次 trace 为例，如果你想排查"为什么 Turn 10 的 output 特别大（4404 tokens, 77秒）"：
+
+1. **看 Turn 10 的 response**：包含 thinking + text + tool_use (Write)。thinking 有 1198 字符在规划写什么。
+2. **看 tool_use 的 input**：`Write` 一个 wiki 文件，content 很长。
+3. **看 Turn 9**：用户新消息是 recap request，说明用户离开后回来了。
+4. **看 cache**：Turn 9 的 cache_read 只有 26k（远低于 Turn 8 的 106k），说明 cache 被部分清除。Turn 10 重新 cache_create 了 6112，说明结构发生了变化。
+5. **结论**：用户回来后触发了重新理解上下文（recap），然后 Turn 10 是真正开始新任务（写 wiki），所以有完整的 thinking → text → write 流程，耗时 77 秒是因为 output 很大。
+
+这就是 trace 的价值——你能从"77 秒好慢"追溯到具体原因，而不是猜测。
+
+## 与 viewer 的结构对应
+
+Viewer 里你看到的每个 section 对应 trace 里的具体字段：
+
+| Viewer section | Trace 字段 |
+| --- | --- |
+| System Prompt | `request.body.system` |
+| Messages | `request.body.messages` |
+| Tools | `request.body.tools` |
+| Response | `response.body.content` |
+| Token Usage | `response.body.usage` |
+| Structural Diff | 相邻 turn 的 `request.body` 差异 |
+
+## 小结
+
+从这份真实 trace 可以得出 Claude Code 上下文管理的几个核心规则：
+
+1. **System prompt 稳定**：同一会话内不变，由 Claude Code 客户端固定注入。
+2. **运行时上下文通过 `<system-reminder>` 注入到首条 user message**：包括 skills、CLAUDE.md、项目配置。
+3. **Messages 只增不减**：每轮 +2（assistant + tool_result），不裁剪历史。
+4. **Tools 全量传递**：26 个工具每轮都传，schema 是固定 token 开销。
+5. **Cache 是 token 节省的关键**：稳定期间 input_tokens 接近 0，真实上下文全在 cache_read 里。用户新消息或大变化会触发 cache 重建。
+6. **Thinking 仅在理解意图时出现**：工具连续调用阶段不产生 thinking。
