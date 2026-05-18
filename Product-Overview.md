@@ -26,7 +26,8 @@ AI coding agent 的行为经常不好解释：它为什么没看到某个文件�
 - 工具 schema 没传。
 - 工具结果没回填。
 - base URL 指向了错误上游。
-- WebSocket 或多 endpoint 流量绕过了 reverse proxy。
+
+注意：如果 trace 里缺少预期请求，可能不是 agent 行为异常，而是部分流量（如 WebSocket 或多 endpoint 请求）绕过了 reverse proxy 未被捕获。此时应切换到 forward proxy 模式。
 
 ### 比较多轮上下文变化
 
