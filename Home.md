@@ -16,7 +16,7 @@
 
 1. [[项目产品介绍|Product-Overview]]
 2. [[项目架构介绍|Architecture]]
-3. [[claude-tap 如何观察 Claude Code|How-Claude-Code-Is-Observed]]
+3. [[观察机制详解：如何拦截 Agent 流量|How-Claude-Code-Is-Observed]]
 4. [[Claude Code 上下文管理|Claude-Code-Context]]
 5. [[当前支持 Agent 横向对比|Agent-Comparison]]
 6. [[如何阅读一份 Trace|Reading-Traces]]

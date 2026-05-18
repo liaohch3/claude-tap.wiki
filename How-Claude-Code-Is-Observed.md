@@ -1,230 +1,271 @@
-# claude-tap 如何观察 Claude Code
+# 观察机制详解：claude-tap 如何拦截 Agent 流量
 
-这一页从实现层面解释 `claude-tap` 是如何拦截、记录和还原 Claude Code 的 API 流量的。如果你只想知道"trace 里能看到什么"，请看 [[Claude Code 上下文管理|Claude-Code-Context]]；这里讲的是"这些东西是怎么拿到的"。
+这一页从实现层面解释 `claude-tap` 是如何拦截、记录和还原所有 coding agent 的 API 流量的。如果你只想知道"trace 里能看到什么"，请看 [[如何阅读一份 Trace|Reading-Traces]]；这里讲的是"这些东西是怎么拿到的"。
 
-## 核心原理：本地反向代理
+## 统一设计：一套 ClientConfig 覆盖所有 Agent
+
+`claude-tap` 对所有 client 使用**同一套代码路径**。每个 client 只是一组配置参数（[`ClientConfig`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/cli.py#L57)），没有针对某个 client 的独立分支逻辑。核心机制只有两种：
+
+| 模式 | 原理 | 适用场景 |
+| --- | --- | --- |
+| **Reverse proxy** | 改写 base URL env → 本地 HTTP server → 转发到真实上游 | 单一 provider、有可靠 base URL env |
+| **Forward proxy** | 注入 `HTTPS_PROXY` + 本地 CA → CONNECT/TLS 终结 → 解密记录 | 多 provider、多 endpoint、无 base URL override |
+
+所有 client 的启动流程都是：
 
 ```
-┌──────────┐         ┌──────────────────┐         ┌──────────────────────┐
-│  Claude  │  ──→    │  claude-tap       │  ──→    │  api.anthropic.com    │
-│  Code    │  ←──    │  (127.0.0.1:N)    │  ←──    │  (或 DeepSeek/GLM)    │
-└──────────┘         └──────────────────┘         └──────────────────────┘
-      │                      │
-      │  ANTHROPIC_BASE_URL  │
-      │  被改写为本地地址     │
-      │                      │ 记录请求/响应 → trace_*.jsonl
+探测 target → 选择 proxy 模式 → 启动代理 → 注入环境变量 → 启动子进程 → 拦截并记录流量
 ```
 
-Claude Code 通过 `ANTHROPIC_BASE_URL` 环境变量决定 API 请求发到哪里。`claude-tap` 启动一个本地 HTTP server，把这个变量改写为本地地址，所有请求就会经过本地代理。代理转发给真实上游并把流量完整记录下来——对 Claude Code 完全透明。
+差异只体现在 ClientConfig 的参数值上。
 
-## 完整启动流程
+---
 
-当你运行 `claude-tap` 时，实际执行的步骤如下：
+## 两种代理模式的工作原理
 
-### 1. 探测真实上游 target
+### Reverse Proxy（反向代理）
 
-`claude-tap` 需要知道请求最终转发到哪。探测顺序（[`_detect_claude_target`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/cli.py#L703)）：
-
-1. 读 `ANTHROPIC_BASE_URL` 环境变量（用户已设置的自定义上游）
-2. 读 `.claude/settings.local.json` 里的 `env.ANTHROPIC_BASE_URL`
-3. 读 `.claude/settings.json` 里的 `env.ANTHROPIC_BASE_URL`
-4. 读 `~/.claude/settings.json` 里的 `env.ANTHROPIC_BASE_URL`
-5. 如果都没有，fallback 到默认值 `https://api.anthropic.com`
-
-这意味着如果你已经配置了 DeepSeek、GLM 或其他 Anthropic-compatible gateway，`claude-tap` 会自动识别并转发到正确的上游，无需额外指定 `--tap-target`。
-
-### 2. 启动本地代理
-
-在随机端口（或 `--tap-port` 指定的端口）启动 `aiohttp` HTTP server，监听 `127.0.0.1`。
-
-### 3. 改写子进程环境变量
-
-```python
-# reverse proxy 模式下
-env["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:{port}"
+```
+┌──────────┐         ┌──────────────────┐         ┌─────────────────┐
+│  Agent   │  ──→    │  claude-tap       │  ──→    │  真实 API 上游   │
+│  进程    │  ←──    │  127.0.0.1:N      │  ←──    │                 │
+└──────────┘         └──────────────────┘         └─────────────────┘
+      ▲
+      │ 环境变量被改写
+      │ 如 ANTHROPIC_BASE_URL=http://127.0.0.1:N
 ```
 
-同时通过 `inject_settings_env=True`，以 CLI 参数形式把 base URL 传给 Claude Code：
+**工作步骤：**
 
-```bash
-claude --settings '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:9123"}}' ...
+1. 启动本地 HTTP server（aiohttp）
+2. 把 `base_url_env` 改写为本地地址（如 `http://127.0.0.1:9123`）
+3. Agent 进程以为自己在和真实 API 通信，实际请求发到了本地
+4. 本地代理记录后转发到真实上游，响应原路返回
+
+**优点：** 简单、无 TLS 开销、路径映射清晰。
+**局限：** 只能劫持通过这个 env var 发出的流量。
+
+### Forward Proxy（正向代理）
+
+```
+┌──────────┐         ┌──────────────────┐         ┌─────────────────┐
+│  Agent   │  ──→    │  claude-tap       │  ──→    │  任意 HTTPS 上游 │
+│  进程    │  ←──    │  HTTPS_PROXY      │  ←──    │                 │
+└──────────┘         └──────────────────┘         └─────────────────┘
+      ▲                      │
+      │ HTTPS_PROXY=...      │ 本地 CA 证书
+      │ SSL_CERT_FILE=...    │ TLS 终结 + 重建
 ```
 
-这是因为 Claude Code 在某些 auth 模式下（如 Max subscription）不从环境变量读 base URL，而从 settings payload 读。双管齐下确保劫持生效。
+**工作步骤：**
 
-### 4. 清除嵌套检测标志
+1. 生成本地 CA 证书（[`certs.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/certs.py)）
+2. 注入环境变量：`HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`、`NODE_EXTRA_CA_CERTS`、`SSL_CERT_FILE`、`REQUESTS_CA_BUNDLE`
+3. Agent 发起的所有 HTTPS 连接都会 CONNECT 到本地代理
+4. 代理做 TLS termination（用本地 CA 签发临时证书），解密流量、记录、再建立到真实上游的 TLS 连接转发
 
-```python
-nesting_env_keys=("CLAUDECODE", "CLAUDE_CODE_SSE_PORT")
-```
+**优点：** 捕获所有出站 HTTPS 流量，不依赖单一 env var。
+**局限：** 需要本地 CA、有 TLS 开销。
 
-Claude Code 运行时会设置 `CLAUDECODE` 和 `CLAUDE_CODE_SSE_PORT` 环境变量。如果子进程看到这些变量，会认为自己在另一个 Claude Code 进程内部被嵌套调用，可能拒绝启动或改变行为。`claude-tap` 在启动子进程前清除这些 key。
+---
 
-### 5. 启动 Claude Code 子进程
+## 统一的请求处理流程
 
-把修改后的环境变量传给 `claude` 进程。子进程获得独立的进程组（`process_group=0`）和前台终端控制权（`tcsetpgrp`），保证 TUI 交互体验不受影响。
-
-## 请求拦截与转发
-
-当 Claude Code 发出 `POST /v1/messages` 请求，[`proxy_handler`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/proxy.py#L159) 的处理流程：
+无论 reverse 还是 forward，请求进入代理后的处理完全一样：
 
 ```mermaid
 flowchart TD
-    A[Claude Code 发送请求] --> B{路径白名单?}
-    B -->|不在白名单| C[返回 404]
-    B -->|允许| D{WebSocket upgrade?}
-    D -->|是| E[路由到 ws_proxy]
-    D -->|否| F[解析请求体 JSON]
-    F --> G{stream: true?}
-    G -->|是| H[流式转发 + SSE 重组]
-    G -->|否| I[非流式转发]
-    H --> J[写入 trace JSONL]
-    I --> J
+    A[Agent 发送请求] --> B{WebSocket upgrade?}
+    B -->|是| C[ws_proxy 双向 relay + 重建]
+    B -->|否| D[解析 request body]
+    D --> E{stream: true?}
+    E -->|是| F[逐 chunk 透传 + SSEReassembler 重组]
+    E -->|否| G[等待完整响应]
+    F --> H[写 trace JSONL 记录]
+    G --> H
+    C --> H
 ```
 
-### 路径白名单
+关键组件：
 
-代理只允许已知的 API 路径通过：
+- **路径白名单** — 只允许 `/v1/messages`、`/v1/responses`、`/v1/models` 等已知 API path
+- **Header 脱敏** — `Authorization`/`x-api-key` 保留前缀，`Cookie`/Cosy header 全部 mask
+- **SSEReassembler** — 把流式 delta 事件重组为完整 response body
+- **WebSocket proxy** — 双向 relay + 从 WS messages 重建 request/response body
+- **TraceWriter** — 写 JSONL 并广播给 live viewer
 
-- `/v1/messages` — 核心对话 API
-- `/v1/models` — 模型列表
-- `/v1/embeddings`、`/v1/files` — 辅助 API
+---
 
-未知路径（扫描器、爬虫、或客户端发的健康检查）直接 404。这是安全防护。
+## 各 Client 差异一览
+
+### Claude Code（reverse proxy）
+
+| 配置项 | 值 |
+| --- | --- |
+| base_url_env | `ANTHROPIC_BASE_URL` |
+| default_target | `https://api.anthropic.com` |
+| 特殊处理 | `inject_settings_env` 双通道注入、清除 `CLAUDECODE`/`CLAUDE_CODE_SSE_PORT` 嵌套标志 |
+
+**Claude Code 特有的观察细节：**
+
+- **Target 自动探测**：除了环境变量，还会读 `.claude/settings.local.json` → `.claude/settings.json` → `~/.claude/settings.json` 里的 `env.ANTHROPIC_BASE_URL`。如果你配置了 DeepSeek / GLM 等网关，无需额外指定 `--tap-target`。
+- **Settings 注入**：Claude Code 在某些 auth 模式下不从 env 读 base URL，而从 `--settings` CLI 参数读。所以 `inject_settings_env=True` 让 base URL 同时通过环境变量和 CLI 参数两个通道注入。
+- **嵌套检测绕过**：清除 `CLAUDECODE` 和 `CLAUDE_CODE_SSE_PORT`，防止子进程误判自己在 Claude Code 内部被嵌套。
+- **DeepSeek 兼容**：当 target 是 `api.deepseek.com/anthropic` 时，自动 hash 不兼容的 `metadata.user_id`。
+
+### Codex CLI（reverse proxy）
+
+| 配置项 | 值 |
+| --- | --- |
+| base_url_env | `OPENAI_BASE_URL` |
+| base_url_suffix | `/v1` |
+| default_target | `https://api.openai.com` |
+| 特殊处理 | `strip_path_prefix="/v1"`（OAuth 模式）、`base_url_config_key`、WebSocket 支持 |
+
+**Codex 特有的观察细节：**
+
+- **双 target 自动探测**：读 `~/.codex/auth.json`，如果是 OAuth 用户则 target 切为 `https://chatgpt.com/backend-api/codex`。
+- **路径剥除**：OAuth target 已含 backend 路径，客户端发的 `/v1/responses` 需要 strip 成 `/responses`。通过 `strip_path_prefix_unless_target_contains=("api.openai.com",)` 条件判断——API key 模式不 strip。
+- **WebSocket**：Codex OAuth 可能 upgrade 到 WebSocket。`ws_proxy.py` 双向 relay 并从 WS messages 重建 Responses API 的 input/output/tools/usage。
+
+### Kimi CLI（reverse proxy）
+
+| 配置项 | 值 |
+| --- | --- |
+| base_url_env | `KIMI_BASE_URL` |
+| default_target | `https://api.kimi.com/coding/v1` |
+| 特殊处理 | 无额外逻辑 |
+
+**Kimi 特有的观察细节：**
+
+- 最简单的 reverse proxy 场景，无特殊处理。
+- SSEReassembler 会把 `reasoning_content` delta 映射为 thinking block，`tool_calls` delta 映射为 tool_use block。
+
+### Gemini CLI（forward proxy）
+
+| 配置项 | 值 |
+| --- | --- |
+| base_url_env | `GOOGLE_GEMINI_BASE_URL` |
+| extra_base_url_envs | `GOOGLE_VERTEX_BASE_URL` |
+| default_target | `https://generativelanguage.googleapis.com` |
+| 特殊处理 | 多 Google endpoint → 必须 forward |
+
+**Gemini 特有的观察细节：**
+
+- Google OAuth / Code Assist 会访问多个 endpoint（Gemini API、Vertex AI、token 刷新等），单一 base URL 无法覆盖，所以必须用 forward proxy。
+- Viewer 把 `systemInstruction`/`contents`/`functionDeclarations`/`functionCall`/`functionResponse`/`usageMetadata` 映射成通用结构。
+
+### OpenCode（forward proxy）
+
+| 配置项 | 值 |
+| --- | --- |
+| base_url_env | `ANTHROPIC_BASE_URL`（reverse fallback 用） |
+| default_target | `https://api.anthropic.com` |
+| 特殊处理 | 多 provider → forward 捕获所有 |
+
+**OpenCode 特有的观察细节：**
+
+- 用户可能配置 Anthropic + OpenAI + OpenRouter 等多个 provider，forward proxy 透明捕获所有。
+
+### Pi（forward proxy）
+
+| 配置项 | 值 |
+| --- | --- |
+| base_url_env | `OPENAI_BASE_URL`（reverse fallback 用） |
+| base_url_suffix | `/v1` |
+| default_target | `https://api.openai.com` |
+| 特殊处理 | 多 provider + WebSocket |
+
+**Pi 特有的观察细节：**
+
+- Pi 可以使用 OpenAI Codex OAuth provider 或自定义 provider registry，流量可能是 HTTP/SSE 或 WebSocket。
+- Forward proxy 捕获所有 OAuth + 自定义 upstream。
+
+### Hermes Agent（forward proxy）
+
+| 配置项 | 值 |
+| --- | --- |
+| base_url_env | `OPENAI_BASE_URL` |
+| base_url_suffix | `/v1` |
+| default_target | `https://api.openai.com` |
+| 特殊处理 | `gateway start` → `gateway run` 改写 |
+
+**Hermes 特有的观察细节：**
+
+- `hermes gateway start` 会委托给 systemd/launchd 变成 daemon，daemon 不继承 proxy env。`claude-tap` 把 `gateway start` 改写为 `gateway run`（前台运行），保证 LLM 请求被捕获。
+- Hermes 是 Python（httpx + requests），`SSL_CERT_FILE` 和 `REQUESTS_CA_BUNDLE` 让 forward proxy CA 被信任。
+
+### Cursor CLI（forward proxy）
+
+| 配置项 | 值 |
+| --- | --- |
+| base_url_env | `CURSOR_BASE_URL`（占位） |
+| default_target | `https://api2.cursor.sh` |
+| 特殊处理 | 网络 payload 不可读 + 本地 transcript 导入 |
+
+**Cursor 特有的观察细节：**
+
+- Cursor 网络 payload 是 protobuf-oriented，raw proxy records 可读性差。
+- `claude-tap` 在进程退出后从 Cursor 本地 transcript 文件导入可读记录（user/assistant/tool_use），追加到 trace 里。
+- 最终 trace 包含两层：网络层证据（raw records）+ 对话层证据（transcript records, `transport: "cursor-transcript"`）。
+
+### Qoder CLI（forward proxy）
+
+| 配置项 | 值 |
+| --- | --- |
+| base_url_env | `QODER_BASE_URL`（占位） |
+| default_target | `https://api2.qoder.sh` |
+| 特殊处理 | 多 endpoint、Cosy header 脱敏 |
+
+**Qoder 特有的观察细节：**
+
+- 访问多个 Qoder 服务端点，无稳定单一 base URL override。
+- `cosy-key`、`cosy-machinetoken`、`cosy-machineid`、`cosy-user` 等运维 header 会被完全 mask，防止泄露。
+
+---
+
+## 通用机制深入
+
+### SSE 流重组
+
+几乎所有 agent 都使用 streaming。[`SSEReassembler`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/sse.py) 支持三种 SSE 格式：
+
+| 格式 | 典型 client | 重组逻辑 |
+| --- | --- | --- |
+| Anthropic Messages | Claude Code, Kimi | 累积 `content_block_delta` → text/thinking/tool_use |
+| OpenAI Responses | Codex, Pi | 从 `response.*` 事件重建 output items |
+| Chat Completions | Kimi, Hermes, OpenCode | 累积 `choices[].delta.content` + `tool_calls` |
+
+重组后，viewer 看到的是一个完整的 response body，而不是 SSE 碎片。
+
+### WebSocket 代理
+
+部分 client（Codex OAuth、Pi）使用 WebSocket。[`ws_proxy.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/ws_proxy.py) 的处理：
+
+1. 检测 `Upgrade: websocket` header
+2. 与真实上游建立 WebSocket 连接
+3. 双向 relay：client ↔ proxy ↔ upstream
+4. 记录所有 WS messages
+5. 从 messages 重建 request body（instructions, input, tools）和 response body（output, usage）
 
 ### Header 脱敏
 
-转发前会对 header 做处理：
+所有 client 统一适用（[`SENSITIVE_HEADER_KEYS`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/proxy.py#L43)）：
 
-- `Authorization`：保留前 12 字符 + `...`（如 `sk-ant-api03...`）
-- `x-api-key`：同上
-- `Cookie`、`Set-Cookie`：替换为 `***`
-- Hop-by-hop header（`Transfer-Encoding`、`Connection` 等）：剥除
-
-脱敏后的 header 进入 trace，原始值转发给上游。
-
-### 请求体规范化
-
-对特定上游做窄范围兼容处理。目前唯一的例子是 DeepSeek：
-
-- DeepSeek 的 Anthropic-compatible endpoint 对 `metadata.user_id` 格式有限制
-- 如果 Claude Code 传了不兼容的 user_id，`claude-tap` 会 hash 后替换
-- 仅对 DeepSeek target 生效，默认 Anthropic 流量不做任何修改
-
-## 流式响应处理（SSE）
-
-Claude Code 几乎所有请求都使用 `stream: true`。上游返回的是 Server-Sent Events 流：
-
-```
-event: message_start
-data: {"type":"message_start","message":{"id":"msg_xxx","model":"claude-sonnet-4-6",...}}
-
-event: content_block_start
-data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
-
-event: content_block_delta
-data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}
-
-event: message_delta
-data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":42}}
-
-event: message_stop
-data: {"type":"message_stop"}
-```
-
-`claude-tap` 的处理（[`_handle_streaming`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/proxy.py#L280)）：
-
-1. **逐 chunk 透传** — 上游发什么，立刻转发给 Claude Code，不引入延迟
-2. **同时喂给 SSEReassembler** — 累积所有 delta 事件
-3. **流结束后重组** — 把碎片拼成完整的 response body
-
-[`SSEReassembler`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/sse.py) 做的事：
-
-- 累积 `content_block_delta` → 完整的 text block / thinking block / tool_use block
-- 提取 `message_start` 里的 model、id
-- 提取 `message_delta` 里的 usage、stop_reason
-- 最终输出一个结构等同于非流式 `/v1/messages` 响应的完整 JSON
-
-这样 viewer 能看到完整的 response，而不是一堆 SSE 事件碎片。
-
-## Trace 写入
-
-每一轮请求-响应被打包成一条 JSONL 记录（[`TraceWriter`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/trace.py)），包含：
-
-```json
-{
-  "timestamp": "2026-05-18T10:00:00+08:00",
-  "request_id": "req_a1b2c3d4e5f6",
-  "turn": 3,
-  "duration_ms": 1450,
-  "upstream_base_url": "https://api.anthropic.com",
-  "request": {
-    "method": "POST",
-    "path": "/v1/messages",
-    "headers": { "authorization": "sk-ant-api03..." },
-    "body": {
-      "model": "claude-sonnet-4-6",
-      "system": [...],
-      "messages": [...],
-      "tools": [...],
-      "stream": true
-    }
-  },
-  "response": {
-    "status": 200,
-    "headers": {},
-    "body": {
-      "id": "msg_xxx",
-      "content": [{"type": "text", "text": "..."}],
-      "usage": {"input_tokens": 3000, "output_tokens": 150}
-    },
-    "sse_events": [...]
-  }
-}
-```
-
-`body` 是 SSEReassembler 重组后的完整响应；`sse_events` 保留原始事件流（可选查看）。
-
-## 与 forward proxy 模式的区别
-
-Claude Code 默认用 reverse proxy，但也可以强制 forward：
-
-```bash
-claude-tap --tap-proxy-mode forward
-```
-
-| 对比 | Reverse proxy | Forward proxy |
-| --- | --- | --- |
-| 劫持方式 | 改 `ANTHROPIC_BASE_URL` | 设 `HTTPS_PROXY` + 本地 CA |
-| TLS | 不涉及（本地是 HTTP） | 需要 MITM（TLS termination） |
-| 多 endpoint | 只能拦一个 base URL | 拦截所有 HTTPS 出站 |
-| Claude Code 场景 | 够用（单一 Anthropic endpoint） | 多余但可用 |
-
-Claude Code 通常只访问一个 API endpoint，reverse proxy 足够且更简单。Forward proxy 主要用于 Gemini、OpenCode 等多 provider 客户端。
-
-## 特殊处理
-
-### DeepSeek / GLM 等 Anthropic-compatible gateway
-
-Claude Code 通过 `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic` 可以对接 DeepSeek。`claude-tap` 的处理：
-
-1. 自动探测 target 为 DeepSeek
-2. 对 `metadata.user_id` 做兼容规范化（DeepSeek 不接受某些 user_id 格式）
-3. 其他字段原样转发
+- `authorization` / `x-api-key` → 保留前 12 字符 + `...`
+- `cookie` / `set-cookie` → `***`
+- `cosy-*` 系列 → `***`
 
 ### 终端控制权
 
-Claude Code 是 TUI 应用，需要完整的终端控制。`claude-tap`：
+所有 client 的子进程都获得：
+- 独立进程组（`process_group=0`）
+- 前台终端控制权（`tcsetpgrp`）
+- 正确的 SIGINT/SIGTSTP 信号转发
 
-- 给子进程独立进程组（`process_group=0`）
-- 通过 `tcsetpgrp` 把前台控制权交给子进程
-- 正确处理 `SIGINT`（Ctrl+C）和 `SIGTSTP`（Ctrl+Z）转发
+保证 TUI 交互体验不受 proxy 影响。
 
-用户在 Claude Code 里的交互体验与直接运行完全一致。
-
-### Live viewer
-
-加上 `--tap-live` 参数后，`claude-tap` 额外启动一个本地 SSE server。每写入一条 trace 记录，就通过 SSE 实时推送到浏览器，实现 Claude Code 运行时同步查看请求。
+---
 
 ## 总结流程图
 
@@ -232,35 +273,34 @@ Claude Code 是 TUI 应用，需要完整的终端控制。`claude-tap`：
 sequenceDiagram
     participant User
     participant Tap as claude-tap
-    participant Claude as Claude Code
-    participant API as Anthropic API
+    participant Agent as Agent 进程
+    participant API as 真实上游
 
-    User->>Tap: claude-tap -- "帮我写个函数"
-    Tap->>Tap: 探测 target → api.anthropic.com
-    Tap->>Tap: 启动 proxy → 127.0.0.1:9123
-    Tap->>Claude: 启动子进程 (ANTHROPIC_BASE_URL=127.0.0.1:9123)
+    User->>Tap: claude-tap --tap-client {client}
+    Tap->>Tap: 读 ClientConfig
+    Tap->>Tap: 探测 target
+    Tap->>Tap: 启动 proxy (reverse 或 forward)
+    Tap->>Agent: 启动子进程 (注入 env)
 
-    Claude->>Tap: POST /v1/messages (stream=true)
-    Tap->>Tap: 记录 request body
-    Tap->>API: 转发 POST /v1/messages
-    API-->>Tap: SSE stream (content_block_delta...)
-    Tap-->>Claude: 逐 chunk 透传
-    Tap->>Tap: SSEReassembler 重组完整响应
-    Tap->>Tap: 写入 trace_xxx.jsonl
+    Agent->>Tap: HTTP/SSE/WebSocket 请求
+    Tap->>Tap: 记录 request
+    Tap->>API: 转发到真实上游
+    API-->>Tap: 响应 (stream/non-stream/WS)
+    Tap-->>Agent: 透传响应
+    Tap->>Tap: SSEReassembler / WS 重建
+    Tap->>Tap: 写入 trace_*.jsonl
 
-    Claude->>Tap: POST /v1/messages (第二轮)
-    Tap->>API: 转发
-    API-->>Tap: SSE stream
-    Tap-->>Claude: 透传
-    Tap->>Tap: 写入 trace
-
-    Claude->>Tap: 进程退出
-    Tap->>Tap: 生成 trace_xxx.html
+    Agent-->>Tap: 进程退出
+    Tap->>Tap: (Cursor) 导入本地 transcript
+    Tap->>Tap: 生成 trace_*.html
     Tap->>User: 自动打开 viewer
 ```
 
+---
+
 ## 延伸阅读
 
-- [[Claude Code 上下文管理|Claude-Code-Context]] — 从 trace 里观察 Claude Code 的请求结构
-- [[项目架构介绍|Architecture]] — 整体模块协作关系
-- [[案例笔记|Case-Studies]] — Claude Code + DeepSeek 等实际案例
+- [[项目架构介绍|Architecture]] — 模块协作关系
+- [[Claude Code 上下文管理|Claude-Code-Context]] — 从 trace 里看 Claude Code 请求结构
+- [[当前支持 Agent 横向对比|Agent-Comparison]] — 各 agent 认证/传输/schema 对比
+- [[案例笔记|Case-Studies]] — DeepSeek、Codex OAuth、Hermes gateway 等实际案例
