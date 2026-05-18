@@ -1,1 +1,35 @@
-Welcome to the claude-tap wiki!
+# claude-tap 学习笔记
+
+本 wiki 是 `claude-tap` 的学习笔记和源码导读。README 负责告诉用户怎么快速使用；这里更关注：这个项目为什么这样设计、真实 agent API 上下文怎么看、不同 coding agent 的 wire protocol 有什么差异。
+
+当前内容基于主仓库 `main` 分支整理，重点参考：
+
+- [`README_zh.md`](https://github.com/liaohch3/claude-tap/blob/main/README_zh.md)
+- [`docs/support-matrix.zh.md`](https://github.com/liaohch3/claude-tap/blob/main/docs/support-matrix.zh.md)
+- [`claude_tap/cli.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/cli.py)
+- [`claude_tap/proxy.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/proxy.py)
+- [`claude_tap/forward_proxy.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/forward_proxy.py)
+- [`claude_tap/ws_proxy.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/ws_proxy.py)
+- [`claude_tap/viewer.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/viewer.py)
+
+## 推荐阅读顺序
+
+1. [[项目产品介绍|Product-Overview]]
+2. [[项目架构介绍|Architecture]]
+3. [[Claude Code 上下文管理|Claude-Code-Context]]
+4. [[当前支持 Agent 横向对比|Agent-Comparison]]
+5. [[如何阅读一份 Trace|Reading-Traces]]
+6. [[新增 Agent 支持方法论|Adding-New-Agent]]
+7. [[案例笔记|Case-Studies]]
+
+## 一句话理解项目
+
+`claude-tap` 是一个本地代理和 trace viewer。它把 Claude Code、Codex CLI、Gemini CLI、Kimi CLI、OpenCode、Pi、Hermes Agent、Cursor CLI、Qoder CLI 等 coding agent 的真实 API 流量抓下来，让你能看到系统提示词、对话历史、工具 schema、工具调用、工具结果、流式响应、token 用量和请求 diff。
+
+## 学习目标
+
+- 从产品视角理解 `claude-tap` 解决的问题。
+- 从架构视角理解 reverse proxy、forward proxy、SSE、WebSocket、trace writer 和 viewer 的协作关系。
+- 从 Claude Code 的请求结构理解 coding agent 的上下文管理方式。
+- 对比不同 agent 的认证、上游 target、传输方式和 trace 可读性。
+- 学会拿一份真实 trace 反推 agent 为什么做出某个行为。
