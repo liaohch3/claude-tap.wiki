@@ -1,6 +1,6 @@
 # Codex 工作机制：从一份真实 Trace 理解
 
-本文用一份真实 Codex CLI 会话解释 Codex 的工作机制。数据来自 `/Users/youngcan/stock/.traces/2026-05-17/trace_213728.jsonl`，由 `claude-tap` 捕获。这个 trace 共 18 条记录，其中 6 条是模型列表请求，12 条是真正的 `gpt-5.5` Responses 请求。
+本文用一份真实 Codex CLI 会话解释 Codex 的工作机制。数据来自本地捕获的一份 trace：`.traces/2026-05-17/trace_213728.jsonl`。这个 trace 共 18 条记录，其中 6 条是模型列表请求，12 条是真正的 `gpt-5.5` Responses 请求。
 
 如果你还没有理解 `claude-tap` 是怎么抓到这些请求的，先看 [[观察机制详解|How-Claude-Code-Is-Observed]]；如果你想对照 Claude Code 的上下文方式，可以看 [[Claude Code 上下文管理|Claude-Code-Context]]。
 
@@ -8,7 +8,7 @@
 
 Codex CLI 的工作机制可以概括成一句话：
 
-> Codex 是一个基于 OpenAI Responses API 的本地 agent runtime。它把系统指令、对话历史、工具 schema、工具调用结果和压缩摘要组织成 typed input items，通过 WebSocket 发给 Responses API；模型返回 text、reasoning、function_call 等 output items，Codex 再在本地执行工具，并把工具结果回填到下一轮请求。
+> 从这份 trace 看，Codex 像一个基于 OpenAI Responses API 的本地 agent runtime。它把系统指令、对话历史、工具 schema、工具调用结果和压缩摘要组织成 typed input items，通过 WebSocket 发给 Responses API；模型返回 text、reasoning、function_call 等 output items，Codex 再在本地执行工具，并把工具结果回填到下一轮请求。
 
 和 Claude Code 的最大差异是：Claude Code 更像是每轮把完整 `system + messages + tools` 发给 `/v1/messages`；Codex 更像是用 OpenAI Responses 的状态机跑一个 thread，每轮请求有 `previous_response_id` 串联服务端状态，同时仍会发送大量 typed input items 作为本轮上下文。
 

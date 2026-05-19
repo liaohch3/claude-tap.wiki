@@ -57,7 +57,7 @@ Gemini CLI 的 Google OAuth / Code Assist 流量并不只访问一个 base URL�
 
 - 给子进程注入 `HTTPS_PROXY`。
 - 注入本地 CA。
-- 让所有 HTTPS upstream 都经过本地代理。
+- 让遵循 proxy env 且信任本地 CA 的 HTTPS upstream 经过本地代理。
 
 viewer 再把 Gemini 的 `systemInstruction`、`contents`、`functionDeclarations`、`functionCall`、`functionResponse` 映射成通用结构。
 

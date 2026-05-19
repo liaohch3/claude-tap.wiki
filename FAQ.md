@@ -10,7 +10,7 @@
 - **客户端用了 WebSocket，但你以为只有 HTTP。** 有些客户端（如 Codex OAuth）会 upgrade 到 WebSocket。如果 trace 里只有初始 HTTP 握手，说明 WebSocket 流量可能被漏掉了。
 - **子进程没继承 proxy 环境变量。** 比如 Hermes `gateway start` 会启动 daemon，daemon 不继承 `HTTPS_PROXY`。
 
-**解法：** 切换到 forward proxy 模式（`--tap-proxy-mode forward`）。Forward proxy 通过 `HTTPS_PROXY` 拦截所有 HTTPS 出站流量，不依赖单一 base URL。
+**解法：** 切换到 forward proxy 模式（`--tap-proxy-mode forward`）。Forward proxy 通过 `HTTPS_PROXY` 覆盖更多出站 HTTPS 场景，不依赖单一 base URL；前提是客户端遵循 proxy env 并信任本地 CA。
 
 ### Q: Trace 文件在哪里？
 
@@ -42,7 +42,7 @@
 | OAuth / subscription backend | forward |
 | 想精确控制路径映射 | reverse |
 
-不确定时用 forward——它能捕获所有 HTTPS 流量，不会漏。
+不确定时优先试 forward。它能覆盖更多多 endpoint 场景，但前提是客户端遵循 proxy env、信任本地 CA，并且真正发起模型请求的进程继承了这些环境变量。
 
 ### Q: Forward proxy 需要安装证书吗？
 

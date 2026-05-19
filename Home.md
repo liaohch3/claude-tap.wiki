@@ -2,6 +2,8 @@
 
 本 wiki 是 `claude-tap` 的学习笔记和源码导读。README 负责告诉用户怎么快速使用；这里更关注：这个项目为什么这样设计、真实 agent API 上下文怎么看、不同 coding agent 的 wire protocol 有什么差异。
 
+这里的机制说明来自 `claude-tap` 源码和本地捕获的真实 trace，是观察视角下的工程笔记；不等同于 Anthropic、OpenAI、Google 或其他 agent 厂商的官方实现文档。
+
 当前内容基于主仓库 `main` 分支整理，重点参考：
 
 - [`README_zh.md`](https://github.com/liaohch3/claude-tap/blob/main/README_zh.md)
@@ -19,11 +21,12 @@
 3. [[观察机制详解：如何拦截 Agent 流量|How-Claude-Code-Is-Observed]]
 4. [[Claude Code 上下文管理|Claude-Code-Context]]
 5. [[Codex 工作机制：从真实 Trace 理解|Codex-Working-Mechanism]]
-6. [[当前支持 Agent 横向对比|Agent-Comparison]]
-7. [[如何阅读一份 Trace|Reading-Traces]]
-8. [[新增 Agent 支持方法论|Adding-New-Agent]]
-9. [[使用 Q&A|FAQ]]
-10. [[案例笔记|Case-Studies]]
+6. [[Gemini 工作机制：从真实 Trace 理解|Gemini-Working-Mechanism]]
+7. [[当前支持 Agent 横向对比|Agent-Comparison]]
+8. [[如何阅读一份 Trace|Reading-Traces]]
+9. [[新增 Agent 支持方法论|Adding-New-Agent]]
+10. [[使用 Q&A|FAQ]]
+11. [[案例笔记|Case-Studies]]
 
 ## 一句话理解项目
 

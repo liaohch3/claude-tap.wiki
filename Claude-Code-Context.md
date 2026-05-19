@@ -61,7 +61,7 @@ You are Claude Code, Anthropic's official CLI for Claude.
 
 同样设置了 `cache_control: { type: "ephemeral" }`。
 
-**关键观察**：整个 system prompt 在 24 轮中**从未变化**——同一会话内，系统提示词是稳定的。变化发生在 `messages` 里。
+**本 trace 的关键观察**：整个 system prompt 在 24 轮中**从未变化**。至少在这次会话里，系统提示词是稳定的，变化主要发生在 `messages` 里。
 
 ## Messages：用户输入在哪里
 
@@ -126,7 +126,7 @@ user:      tool_result for toolu_bdrk_01RGPvN6PESzEvmYFxh2UTAp
 | 9 | 135 | **用户发了新消息**（recap request），+2 |
 | 24 | 163 | 稳定累积到 163 条 |
 
-**关键发现**：messages 只增不减。Claude Code 在同一会话内不会主动裁剪历史。这就是为什么 token 用量会随对话推进而增长。
+**本 trace 的关键发现**：messages 在这 24 轮中只增不减，未观察到主动裁剪历史的行为。这说明在这类会话里，token 用量可能会随对话推进而增长；但不能仅凭一份 trace 推断 Claude Code 在所有会话中都不会 compact、recap 或裁剪上下文。
 
 ## Token 与 Cache 的真实行为
 
@@ -171,7 +171,7 @@ WebFetch, WebSearch, Write
 
 | Block type | 含义 | 本次出现 |
 | --- | --- | --- |
-| `thinking` | 模型内部推理（用户可见但不回填到下轮 messages） | Turn 1, 9, 10 |
+| `thinking` | trace/viewer 中可观察到的推理相关 block，不回填到下轮 messages | Turn 1, 9, 10 |
 | `text` | 面向用户的文本输出 | 大多数 turn |
 | `tool_use` | 工具调用请求 | 大多数 turn |
 
@@ -206,9 +206,9 @@ Viewer 里你看到的每个 section 对应 trace 里的具体字段：
 
 从这份真实 trace 可以得出 Claude Code 上下文管理的几个核心规则：
 
-1. **System prompt 稳定**：同一会话内不变，由 Claude Code 客户端固定注入。
+1. **System prompt 稳定**：在这份 trace 中同一会话内不变，由 Claude Code 客户端固定注入。
 2. **运行时上下文通过 `<system-reminder>` 注入到首条 user message**：包括 skills、CLAUDE.md、项目配置。
-3. **Messages 只增不减**：每轮 +2（assistant + tool_result），不裁剪历史。
+3. **Messages 在本 trace 中只增不减**：多数工具轮次 +2（assistant + tool_result），未观察到历史裁剪。
 4. **Tools 全量传递**：26 个工具每轮都传，schema 是固定 token 开销。
 5. **Cache 是 token 节省的关键**：稳定期间 input_tokens 接近 0，真实上下文全在 cache_read 里。用户新消息或大变化会触发 cache 重建。
 6. **Thinking 仅在理解意图时出现**：工具连续调用阶段不产生 thinking。

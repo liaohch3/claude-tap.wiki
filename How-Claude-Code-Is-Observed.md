@@ -4,7 +4,7 @@
 
 ## 统一设计：一套 ClientConfig 覆盖所有 Agent
 
-`claude-tap` 对所有 client 使用**同一套代码路径**。每个 client 只是一组配置参数（[`ClientConfig`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/cli.py#L57)），没有针对某个 client 的独立分支逻辑。核心机制只有两种：
+`claude-tap` 对所有 client 使用**同一套主流程**。每个 client 主要是一组配置参数（[`ClientConfig`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/cli.py#L57)），再配合少量兼容 hook 处理 Codex path strip、Hermes gateway rewrite、Cursor transcript import 等差异。核心代理机制只有两种：
 
 | 模式 | 原理 | 适用场景 |
 | --- | --- | --- |
@@ -74,11 +74,11 @@
 
 1. 生成本地 CA 证书（[`certs.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/certs.py)）
 2. 注入环境变量：`HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`、`NODE_EXTRA_CA_CERTS`、`SSL_CERT_FILE`、`REQUESTS_CA_BUNDLE`
-3. Agent 发起的所有 HTTPS 连接都会 CONNECT 到本地代理
+3. Agent 中遵循 proxy env 的 HTTPS 连接会 CONNECT 到本地代理
 4. 代理做 TLS termination（用本地 CA 签发临时证书），解密流量、记录、再建立到真实上游的 TLS 连接转发
 
-**优点：** 捕获所有出站 HTTPS 流量，不依赖单一 env var。
-**局限：** 需要本地 CA、有 TLS 开销。
+**优点：** 能捕获遵循 proxy env 且信任本地 CA 的子进程 HTTPS 流量，不依赖单一 env var。
+**局限：** 需要本地 CA、有 TLS 开销；如果客户端绕过 proxy env、使用独立证书链或把请求交给未继承环境变量的后台进程，仍可能漏流量。
 
 ---
 
@@ -178,7 +178,7 @@ flowchart TD
 
 **OpenCode 特有的观察细节：**
 
-- 用户可能配置 Anthropic + OpenAI + OpenRouter 等多个 provider，forward proxy 透明捕获所有。
+- 用户可能配置 Anthropic + OpenAI + OpenRouter 等多个 provider，forward proxy 可以在这些请求遵循 proxy env 时统一捕获。
 
 ### Pi（forward proxy）
 
