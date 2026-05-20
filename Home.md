@@ -22,15 +22,16 @@
 4. [[Claude Code 上下文管理|Claude-Code-Context]]
 5. [[Codex 工作机制：从真实 Trace 理解|Codex-Working-Mechanism]]
 6. [[Gemini 工作机制：从真实 Trace 理解|Gemini-Working-Mechanism]]
-7. [[当前支持 Agent 横向对比|Agent-Comparison]]
-8. [[如何阅读一份 Trace|Reading-Traces]]
-9. [[新增 Agent 支持方法论|Adding-New-Agent]]
-10. [[使用 Q&A|FAQ]]
-11. [[案例笔记|Case-Studies]]
+7. [[Antigravity 工作机制：从真实 Trace 理解|Antigravity-Working-Mechanism]]
+8. [[当前支持 Agent 横向对比|Agent-Comparison]]
+9. [[如何阅读一份 Trace|Reading-Traces]]
+10. [[新增 Agent 支持方法论|Adding-New-Agent]]
+11. [[使用 Q&A|FAQ]]
+12. [[案例笔记|Case-Studies]]
 
 ## 一句话理解项目
 
-`claude-tap` 是一个本地代理和 trace viewer。它把 Claude Code、Codex CLI、Gemini CLI、Kimi CLI、OpenCode、Pi、Hermes Agent、Cursor CLI、Qoder CLI 等 coding agent 的真实 API 流量抓下来，让你能看到系统提示词、对话历史、工具 schema、工具调用、工具结果、流式响应、token 用量和请求 diff。
+`claude-tap` 是一个本地代理和 trace viewer。它把 Claude Code、Codex CLI、Gemini CLI、Kimi CLI、OpenCode、Pi、Hermes Agent、Cursor CLI、Qoder CLI、Antigravity CLI 等 coding agent 的真实 API 流量抓下来，让你能看到系统提示词、对话历史、工具 schema、工具调用、工具结果、流式响应、token 用量和请求 diff。
 
 ## 学习目标
 
@@ -38,5 +39,6 @@
 - 从架构视角理解 reverse proxy、forward proxy、SSE、WebSocket、trace writer 和 viewer 的协作关系。
 - 从 Claude Code 的请求结构理解 coding agent 的上下文管理方式。
 - 从 Codex 的 Responses API、WebSocket、typed input 和 compact 机制理解它的 agent runtime。
+- 从 Antigravity 的 `CLOUD_CODE_URL` bridge 理解某些客户端为什么需要 forward proxy 加原生模型 URL 覆盖。
 - 对比不同 agent 的认证、上游 target、传输方式和 trace 可读性。
 - 学会拿一份真实 trace 反推 agent 为什么做出某个行为。

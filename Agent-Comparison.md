@@ -1,6 +1,6 @@
 # 当前支持 Agent 横向对比
 
-`claude-tap` 目前支持 Claude Code、Codex CLI、Gemini CLI、Kimi CLI、OpenCode、Pi、Hermes Agent、Cursor CLI 和 Qoder CLI。真正的差异不在“能不能启动”，而在认证方式、上游 target、传输方式、上下文 schema 和是否能可靠改写 base URL。
+`claude-tap` 目前支持 Claude Code、Codex CLI、Gemini CLI、Kimi CLI、OpenCode、Pi、Hermes Agent、Cursor CLI、Qoder CLI 和 Antigravity CLI。真正的差异不在“能不能启动”，而在认证方式、上游 target、传输方式、上下文 schema 和是否能可靠改写 base URL。
 
 ## 总览表
 
@@ -15,6 +15,7 @@
 | Hermes Agent | forward | 多 provider Python agent | `~/.hermes/` provider 配置 | HTTP/SSE | `httpx` / `requests` 原生支持 proxy env |
 | Cursor CLI | forward | 私有网络 payload + 本地 transcript | `cursor-agent login` | HTTPS/protobuf + transcript import | readable trace 主要来自本地 transcript |
 | Qoder CLI | forward | Qoder endpoints | login / PAT / job token | HTTP/SSE | 多 Qoder endpoint，无稳定单一 base URL |
+| Antigravity CLI | forward | Gemini / Code Assist `contents` + `functionDeclarations` | Antigravity / Google OAuth | HTTP/SSE | `HTTPS_PROXY` 捕获外围流量，`CLOUD_CODE_URL` bridge 捕获模型流量 |
 
 ## Claude Code
 
@@ -108,3 +109,16 @@ Qoder CLI 会访问多个 Qoder 服务端点，没有可靠的单一 base URL ov
 - 请求是否经过 forward proxy。
 - 敏感 Qoder/Cosy header 是否已脱敏。
 - trace 是否包含实际 agent 请求，而不只是启动或健康检查。
+
+## Antigravity CLI
+
+Antigravity CLI 也默认使用 forward proxy，但它和普通 forward proxy 客户端不完全一样：外围流量会读取 `HTTPS_PROXY`，Code Assist 模型流量还需要 `CLOUD_CODE_URL` 指向本地代理。
+
+`claude-tap --tap-client agy` 会自动注入：
+
+- `HTTPS_PROXY=http://127.0.0.1:<tap-port>`
+- `CLOUD_CODE_URL=http://127.0.0.1:<tap-port>`
+
+然后 forward proxy 将 `/v1internal:*` 转发到 `https://daily-cloudcode-pa.googleapis.com`。真实模型请求是 `/v1internal:streamGenerateContent?alt=sse`，上下文结构和 Gemini / Code Assist 一样：`systemInstruction`、`contents`、`parts`、`functionDeclarations` 和 `usageMetadata`。
+
+阅读 Antigravity trace 时不要把 turn 编号当作用户对话轮次。metrics、features、experiments 和 analytics 请求都会占用 turn；只过滤模型路径时看到跳号是正常的。真正缺号通常要看 `.log`，旧版本在 upstream connect error 时可能只写 log、不写 JSONL。
