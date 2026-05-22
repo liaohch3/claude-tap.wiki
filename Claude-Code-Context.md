@@ -132,6 +132,13 @@ user:      tool_result for toolu_bdrk_01RGPvN6PESzEvmYFxh2UTAp
 
 另一份 2026-05-22 捕获的真实 trace 记录了一个很典型的场景：用户重新打开 Claude Code 客户端后执行 `/resume`，随后继续一个已有任务。这个 trace 说明 `/resume` 不是只在本地 UI 里展示旧聊天记录；当 Claude Code 需要继续工作、生成回来后的 recap，或处理恢复后的用户输入时，它会把恢复出的历史上下文重新组织成 Messages API 请求发给模型。
 
+需要把 `/resume` 分成两个阶段看：
+
+1. **打开 resume 选择列表**：Claude Code 会在终端里列出可恢复会话。这个阶段不一定会产生模型请求。一次 2026-05-22 的复测中，claude-tap 创建了新的 live trace 文件 `trace_222031.jsonl`，但文件是 0 行，说明还没有捕获到上游 `/v1/messages` 请求。
+2. **选中某个历史会话并继续**：一旦 Claude Code 需要恢复现场、生成 recap，或继续处理原来的任务，它会把历史会话重新打包进 `messages` 并发给模型。下面的 `trace_214139.jsonl` 就是这个阶段的证据。
+
+因此，dashboard 在 `/resume` 列表打开时突然显示很多历史会话，并不等于 Claude Code 已经把这些历史全部发给模型。新的空 trace 只代表 claude-tap/live viewer 已经启动了一个当前会话文件；真正是否发生模型请求，要看对应 JSONL 文件是否新增记录。
+
 这份 trace 的首轮请求有几个关键信号：
 
 | 观察项 | 值 |
