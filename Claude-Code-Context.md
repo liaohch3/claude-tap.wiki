@@ -128,6 +128,43 @@ user:      tool_result for toolu_bdrk_01RGPvN6PESzEvmYFxh2UTAp
 
 **本 trace 的关键发现**：messages 在这 24 轮中只增不减，未观察到主动裁剪历史的行为。这说明在这类会话里，token 用量可能会随对话推进而增长；但不能仅凭一份 trace 推断 Claude Code 在所有会话中都不会 compact、recap 或裁剪上下文。
 
+## `/resume` 如何恢复上下文
+
+另一份 2026-05-22 捕获的真实 trace 记录了一个很典型的场景：用户重新打开 Claude Code 客户端后执行 `/resume`，随后继续一个已有任务。这个 trace 说明 `/resume` 不是只在本地 UI 里展示旧聊天记录；当 Claude Code 需要继续工作、生成回来后的 recap，或处理恢复后的用户输入时，它会把恢复出的历史上下文重新组织成 Messages API 请求发给模型。
+
+这份 trace 的首轮请求有几个关键信号：
+
+| 观察项 | 值 |
+| --- | --- |
+| API path | `/v1/messages?beta=true` |
+| request body | 约 422KB |
+| `messages` | 169 条 |
+| `tools` | 26 个 |
+| `input_tokens` | 109,069 |
+| `cache_creation_input_tokens` | 26,251 |
+| `context_management` | `clear_thinking_20251015` |
+
+在这 169 条 `messages` 里，可以看到恢复后的完整会话脉络：项目指令、memory、skills 列表、用户早前的原始 prompt、assistant 的历史回复、工具结果、任务通知，以及恢复后要继续处理的输入。后续请求中 `messages` 从 169 增长到 181，说明 Claude Code 是在同一个恢复出的上下文上继续追加 assistant/tool_result/user message，而不是开启一个空会话。
+
+这个 trace 还出现了一条 Claude Code 注入的恢复提示：
+
+```
+The user stepped away and is coming back. Recap in under 40 words...
+```
+
+这类 prompt 会作为新的 user message 进入请求，让模型基于历史上下文生成简短 recap。也就是说，`/resume` 后即使用户还没有输入新的业务问题，Claude Code 也可能为了恢复现场感而触发一次模型调用。
+
+但这不等于每次 `/resume` 都会无条件把所有历史按未缓存 token 重新计费。trace 里可以看到 prompt cache 的作用：
+
+| Turn | messages | input_tokens | cache_read | cache_create | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 169 | 109,069 | 0 | 26,251 | 恢复后首轮请求，发送大量历史上下文 |
+| 5 | 177 | 1 | 136,464 | 330 | 稳定追加工具结果，主要命中 cache |
+| 6 | 179 | 1 | 26,251 | 111,014 | 上下文结构变化，重建一大段 cache |
+| 7 | 181 | 111,124 | 26,251 | 0 | recap 类请求重新读取大量上下文 |
+
+**结论**：`/resume` 的语义更接近"恢复一个可继续推理的会话状态"，而不是"打开一个只读历史记录页面"。恢复后是否立即发模型请求，取决于 Claude Code 是否需要继续未完成任务、处理恢复通知、生成 recap，或响应用户的新输入。一旦触发模型请求，历史消息会进入 `messages`，同时通过 prompt cache 尽量复用稳定的上下文片段。
+
 ## Token 与 Cache 的真实行为
 
 这是本次 trace 最有教育意义的部分。来看 token 用量变化：
@@ -209,6 +246,7 @@ Viewer 里你看到的每个 section 对应 trace 里的具体字段：
 1. **System prompt 稳定**：在这份 trace 中同一会话内不变，由 Claude Code 客户端固定注入。
 2. **运行时上下文通过 `<system-reminder>` 注入到首条 user message**：包括 skills、CLAUDE.md、项目配置。
 3. **Messages 在本 trace 中只增不减**：多数工具轮次 +2（assistant + tool_result），未观察到历史裁剪。
-4. **Tools 全量传递**：26 个工具每轮都传，schema 是固定 token 开销。
-5. **Cache 是 token 节省的关键**：稳定期间 input_tokens 接近 0，真实上下文全在 cache_read 里。用户新消息或大变化会触发 cache 重建。
-6. **Thinking 仅在理解意图时出现**：工具连续调用阶段不产生 thinking。
+4. **`/resume` 会恢复可继续推理的上下文**：恢复后触发模型请求时，历史 messages 会重新进入请求，而不是只在本地展示。
+5. **Tools 全量传递**：26 个工具每轮都传，schema 是固定 token 开销。
+6. **Cache 是 token 节省的关键**：稳定期间 input_tokens 接近 0，真实上下文全在 cache_read 里。用户新消息、`/resume` recap 或大变化会触发 cache 重建。
+7. **Thinking 仅在理解意图时出现**：工具连续调用阶段不产生 thinking。
