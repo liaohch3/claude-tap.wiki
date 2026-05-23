@@ -1,414 +1,459 @@
 # Claude Code 上下文、Agent Loop 与 Prompt Cache
 
-本文用多份真实 trace 说明 Claude Code 如何把上下文发给模型、如何自动多步执行工具、以及 prompt cache 由谁控制。
+本文说明 Claude Code 如何把上下文发给模型、如何驱动多步工具执行、以及 prompt cache 由谁控制。
 
-| Trace | 场景 | 日期 | 轮次 | 模型 |
-| --- | --- | --- | --- | --- |
-| `trace_205814.jsonl` | 用 Claude Code 学习 claude-tap 项目 | 2026-05-18 | 24 | `aws.claude-opus-4.6` |
-| `trace_231138.jsonl` | 排查 TNTCloud 代理超时、批量卸载应用 | 2026-05-23 | 29+（含 turn 序号跳号） | Opus + Sonnet（Turn 1 标题） |
-| `trace_030150.jsonl` | `/resume` 恢复上述 TNTCloud 会话后继续排查 | 2026-05-24 | 25（jsonl 缺 Turn 4–6） | `aws.claude-opus-4.6` |
+**阅读方式**：先读 [证据样本目录](#证据样本目录)，了解每份 trace 是什么场景；再按需跳读各章节。每个章节先讲**通用规则**，再贴**证据举例**——举例只用来印证规则，不是规则本身。
 
-如果你还不了解这些数据是怎么拿到的，请先看 [[观察机制详解|How-Claude-Code-Is-Observed]]。
+如果你还不了解 trace 是怎么抓到的，请先看 [[观察机制详解|How-Claude-Code-Is-Observed]] 和 [[如何阅读一份 Trace|Reading-Traces]]。
 
-## 一次请求里模型看到了什么
+---
 
-Claude Code 使用 Anthropic Messages API。每一轮请求发送到 `/v1/messages`（常见 `?beta=true`），请求体包含以下核心字段：
+## 证据样本目录
+
+下面三份（加一份 resume 补充）是本文引用的真实 trace。**先知道「这份文件记录了什么故事」**，后面章节才好对号入座。
+
+### 样本 A — `trace_205814.jsonl`（学项目 + 写 wiki）
+
+| 项 | 内容 |
+| --- | --- |
+| **日期** | 2026-05-18 |
+| **你在做什么** | 用 Claude Code 了解 claude-tap 项目，后来让它写 GitHub wiki |
+| **对话特点** | 读源码（`Read`）、写文件（`Write`/`Edit`）、长 text 回复；24 轮成功 API |
+| **Turn 1 规模** | `messages`=119（会话中段切入），`system`≈27KB，`tools`=26 |
+| **适合说明** | system prompt 结构、`<system-reminder>` 注入、messages +2 增长、**cache 稳定命中**、thinking 何时出现、大 output 排查 |
+| **不适合说明** | `/resume`、图片输入、纯 Bash 排查 |
+
+**故事线（压缩）**：「你看下我这个项目是做啥的」→ 读 `cli.py` / `proxy.py` 讲观察机制 → 连续 tool 读代码 → 你离开又回来（recap）→ 写 wiki 文件（Turn 10 output 4404 tokens）。
+
+---
+
+### 样本 B — `trace_231138.jsonl`（TNTCloud 排查）
+
+| 项 | 内容 |
+| --- | --- |
+| **日期** | 2026-05-23 |
+| **你在做什么** | 本地 TntCloud 节点全超时；卸载 Clash/其他代理；查开关、执行 xattr；测外网连通性 |
+| **对话特点** | 几乎全是 `Bash`；首条带**截图**；Turn 1 为 Sonnet 生成标题（无 tools） |
+| **规模** | jsonl 约 55 条成功记录，turn 序号到 75；**Turn 24–35 缺失**（upstream 502） |
+| **适合说明** | Agent Loop（`tool_use` 链）、SUGGESTION / RECAP、**turn 跳号**、cache 断点、一次 API 多 Bash |
+| **不适合说明** | 读源码/wiki 写作、resume 恢复 |
+
+**故事线（压缩）**：截图 + 「节点超时」→ 排查代理配置 → 「全部卸载」→ 多轮 Bash 删除 → 重装 + xattr → 开关打开后恢复 → 测社交媒体/AI 网站 → 中间 502 断档 → 继续排查卡巴斯基等。
+
+---
+
+### 样本 C — `trace_030150.jsonl`（`/resume` 后继续排查）
+
+| 项 | 内容 |
+| --- | --- |
+| **日期** | 2026-05-24 |
+| **你在做什么** | `/resume` 选中样本 B 的同一会话，重启电脑后 TNT 仍超时，继续查 AnyConnect / 卡巴斯基 |
+| **对话特点** | Turn 1 即 **95 条 messages**（完整历史已恢复）；**无 RECAP**；首轮直接 `tool_use` |
+| **规模** | jsonl 约 26 条，turn 到 29；**Turn 4–6 缺失**（DNS 解析失败） |
+| **适合说明** | `/resume` 恢复完整 transcript、resume 后 cache 部分命中、resume 后直接续 Agent Loop |
+| **不适合说明** | 从零开始的会话、RECAP 触发（本样本没有） |
+
+**故事线（压缩）**：resume → 「我重启了还不行」→ 4 个 Bash 查 utun/Cisco → 你说没用 VPN → 关 AnyConnect（中间 DNS 失败跳号）→ 你贴终端报错 → 转向查 `proxies: []` → 对比另一台电脑 → 查卡巴斯基是否拦截。
+
+---
+
+### 补充样本 — `trace_214139.jsonl`（`/resume` + RECAP）
+
+| 项 | 内容 |
+| --- | --- |
+| **日期** | 2026-05-22 |
+| **场景** | resume 后注入「The user stepped away… Recap in under 40 words…」 |
+| **Turn 1** | `messages`=169，`input_tokens`=109,069，首轮 `end_turn` 摘要 |
+| **适合说明** | resume 后 **先 RECAP 再干活** 的模式、resume 大包 cache miss |
+
+> **三份主样本怎么选**：学「正常长会话 + cache」看 A；学「工具链 + 失败跳号」看 B；学「resume」看 C（无 recap）和 214139（有 recap）。
+
+---
+
+## 1. 请求结构：每轮 API 长什么样
+
+### 通用规则
+
+Claude Code 使用 Anthropic Messages API，几乎总是 `POST /v1/messages?beta=true`，body 核心字段：
 
 ```json
 {
   "model": "aws.claude-opus-4.6",
-  "system": [...],       // 系统提示词（分块）
-  "messages": [...],     // 对话历史 + 用户输入 + 工具结果
-  "tools": [...],        // 暴露给模型的工具 schema
-  "stream": true         // 几乎总是流式
+  "system": [...],
+  "messages": [...],
+  "tools": [...],
+  "stream": true,
+  "context_management": { "edits": [...] }
 }
 ```
 
-在 `trace_205814` 的 Turn 1 中，这些字段的实际规模是：
-
-| 字段 | 内容 |
+| 字段 | 作用 |
 | --- | --- |
-| `system` | 3 个 block，共 ~27KB |
-| `messages` | 119 条消息 |
-| `tools` | 26 个工具 |
-| `stream` | true |
+| `system` | 分块系统提示（见第 2 章） |
+| `messages` | 线性对话历史 + 工具结果（见第 3–5 章） |
+| `tools` | 每轮全量 26 个工具 schema（见第 4 章） |
+| `context_management` | 如 `clear_thinking_20251015`，控制 thinking 块处理 |
 
-## System Prompt 的三层结构
+**每一轮**模型看到的 = 当前全部 `system` + 全部 `messages` + 全部 `tools`（不是「只发最后一句」）。
 
-`system` 字段不是一个字符串，而是一个分块列表。在 `trace_205814` 中有 3 个 block：
+### 在 trace 里怎么看
 
-### Block [0]：计费标识（81 字符）
+| 想看什么 | 字段 |
+| --- | --- |
+| 本轮上下文有多大 | `request.body.messages` 数组长度 |
+| 是否流式 | `request.body.stream` |
+| 响应是否还要继续 loop | `response.body.stop_reason`（见第 6 章） |
 
-```
-x-anthropic-billing-header: cc_version=2.1.143.f0a; cc_entrypoint=cli; cch=0ce6a;
-```
+### 证据举例
 
-这不是给模型看的提示词，而是 Claude Code 客户端注入的内部计费标识。它告诉 API 这个请求来自 CLI、哪个版本。
+**样本 A，Turn 1**：`messages`=119，`tools`=26，`system` 3 block ~27KB —— 说明会话可以从「已有很长历史」的中段开始被 tap 到。
 
-### Block [1]：角色声明（57 字符）
+**样本 C，Turn 1**：`messages`=95 —— resume 后第一轮就带着完整历史，不是空会话。
 
-```
-You are Claude Code, Anthropic's official CLI for Claude.
-```
+---
 
-一句话定义角色。设置了 `cache_control: { type: "ephemeral" }`。
+## 2. System Prompt：三层分块
 
-### Block [2]：完整行为规则（26,868 字符）
+### 通用规则
 
-这是真正的系统提示词主体，包含：
+`system` 是 **block 数组**，不是单个字符串。Claude Code 在同一会话内通常固定注入 3 块：
 
-- 安全约束（什么可以做、什么拒绝）
-- 工具使用规则
-- 代码编写规范（不加多余注释、不引入不必要抽象）
-- 通信风格（简洁、不用 emoji、直接给结果）
-- Git 操作规范
-- 环境信息（OS、shell、模型名称、当前日期）
-- 内存系统使用说明
-
-同样设置了 `cache_control: { type: "ephemeral" }`。
-
-**关键观察**：整个 system prompt 在同一会话内通常**不变**。变化主要发生在 `messages` 里。
-
-## Messages：用户输入在哪里
-
-`messages` 是对话历史的线性列表，包含三种角色：
-
-- `user`：用户输入 + system-reminder 注入 + 工具结果
-- `assistant`：模型回复（text + thinking + tool_use）
-
-### 首条 user message 的实际内容
-
-在 `trace_205814` 的 Turn 1 中，首条 user message 包含 3 个 text block：
-
-| Block | 长度 | 实际内容 |
+| Block | 内容 | cache |
 | --- | --- | --- |
-| [0] | 7,554 chars | `<system-reminder>` 标签：可用的 Skills 列表 |
-| [1] | 1,061 chars | `<system-reminder>` 标签：CLAUDE.md 项目指令、当前日期 |
-| [2] | 12 chars | **真正的用户输入**：`你看下我这个项目是做啥的` |
+| [0] | `x-anthropic-billing-header: cc_version=…; cc_entrypoint=cli; cch=…` | 无 |
+| [1] | `You are Claude Code, Anthropic's official CLI for Claude.` | `ephemeral` |
+| [2] | 完整行为规则（安全、工具、Git、环境、风格等，~27KB） | `ephemeral` |
 
-Claude Code 会把运行时上下文（skills、CLAUDE.md、项目配置）作为 `<system-reminder>` 标签注入到第一条 user message 里，而不是放在 system prompt 中。用户实际输入的文字只有最后一小段。
+Block [0] 是**计费/版本标识**，不是给模型读的「人设」。Block [2] 才是真正的系统指令主体。
 
-## Tool Use 和 Tool Result 的回填
+同一会话内 system **通常不变**；变化主要在 `messages`。
 
-### Turn 1 的模型响应（trace_205814）
+### 在 trace 里怎么看
 
-模型返回了 3 个 content block：
+`request.body.system[]` → 看每块的 `text` 和 `cache_control`。
+
+### 证据举例
+
+**样本 A / B / C**：三轮会话 system 结构一致，仅 `cc_version` / `cch` 哈希随客户端版本变化。
+
+**样本 C，Turn 1**：`cc_version=2.1.148.944` —— 与样本 B 不同日期，可对照客户端升级。
+
+---
+
+## 3. Messages：历史、注入与用户输入
+
+### 通用规则
+
+`messages` 是 **只增不减** 的线性列表（在观测到的会话中未见到 mid-session 裁剪）：
+
+| 角色 | 常见内容 |
+| --- | --- |
+| `user` | 你的文字、粘贴的终端输出、`<system-reminder>`、`<task-notification>`、`tool_result` |
+| `assistant` | `text`、`thinking`（下轮不回填）、`tool_use` |
+
+**运行时上下文不进 system**，而是 Claude Code 注入到 **首条 user message** 的 `<system-reminder>` 里：
+
+- Skills 列表
+- CLAUDE.md / 项目指令
+- 当前日期等
+
+你真正打的那句话，往往只是最后一个 text block。
+
+**多模态**：图片作为 `image` block 出现在 user message（PNG base64 + `image-cache/{session-id}/` 引用）。
+
+### 在 trace 里怎么看
+
+- 首条 `messages[0]`：分 block 看哪些是 reminder、哪些是用户原文、是否有 `image`
+- 最后一条 `messages[-1]`：本轮 API 的直接触发内容（用户话 / tool_result / 隐式 prompt）
+
+### 证据举例
+
+**样本 A，Turn 1 首条 user message**：
+
+| Block | 内容 |
+| --- | --- |
+| [0] | `<system-reminder>` Skills 列表 |
+| [1] | `<system-reminder>` CLAUDE.md、日期 |
+| [2] | **用户输入**：`你看下我这个项目是做啥的` |
+
+**样本 B，Turn 1 首条**：`[Image #1]` + 截图 + 「TntCloud 节点为什么超时」。
+
+**样本 C，Turn 1 末条**：`<system-reminder>` skills + **「我重启电脑了 咋还不行呢 也没开tun模式」** —— resume 后新输入追加在完整历史之后。
+
+---
+
+## 4. Tools：每轮全量 schema
+
+### 通用规则
+
+每轮 API 携带 **完整 26 个工具**（Agent, Bash, Read, Write, WebFetch, …），schema 含 JSON Schema 描述，是固定 token 开销。列表在同一会话内**不变**。
+
+模型实际只会用到其中几个；用哪些取决于任务，不是 harness 动态裁剪。
+
+### 在 trace 里怎么看
+
+`request.body.tools[]` — 数量与名称；`response.body.content[]` 里 `type=tool_use` 的 `name`。
+
+### 证据举例
+
+| 样本 | 主要用到的工具 |
+| --- | --- |
+| A | `Read`, `Write`, `Edit`, `WebFetch` |
+| B, C | 几乎全是 `Bash` |
+| B Turn 1 | Sonnet、**tools=0**（仅生成会话标题） |
+
+---
+
+## 5. Tool 回填与 messages 增长
+
+### 通用规则
+
+一轮 tool 交互后，messages 典型 **+2**：
+
+1. `assistant`：上轮 `text` + `tool_use`（多个 tool 可打包在同一条）
+2. `user`：对应 `tool_result`(s)
+
+若 assistant 只回复 text、不调 tool，则 +1 条 assistant；**你发新消息**时 +1 条 user，然后进入新的内层 loop。
 
 ```
-[0] thinking: "The user wants me to explain how claude-tap observes..."
-[1] text: "让我从源码层面给你讲清楚 claude-tap 是怎么观察 Claude Code 的。"
-[2] tool_use: name=Read, input={file_path: "...cli.py", offset: 114, limit: 12}
+Turn N:   … messages 长度 L
+Turn N+1: … L+2  （assistant tool_use + user tool_result）
 ```
 
-模型先思考（thinking），然后给出一段面向用户的文本，最后调用 `Read` 工具读取源码。
+### 在 trace 里怎么看
 
-### Turn 2 的 messages 增长
+对比相邻 turn 的 `request.body.messages.length` 和 Structural Diff（viewer）。
 
-Turn 2 的请求里，`messages` 从 119 增长到 121——新增了 2 条：
+### 证据举例
 
-1. **assistant message**：包含 Turn 1 的 text + tool_use（完整回填）
-2. **user message**：包含 `tool_result`，内容是 Read 工具返回的文件片段
+**样本 A**：
 
-```
-assistant: "让我从源码层面给你讲清楚..."
-           tool_use: Read({file_path: "cli.py", offset: 114})
-
-user:      tool_result for toolu_bdrk_01RGPvN6PESzEvmYFxh2UTAp
-           content: "114  CLIENT_CONFIGS: dict[str, ClientConfig] = {\n115    \"claude\": ..."
-```
-
-**规律**：每一轮工具调用，messages 增加 2 条（assistant 的 tool_use + user 的 tool_result）。如果一轮有多个 tool_use，它们会打包在同一条 assistant message 里，对应的 tool_result 也打包在同一条 user message 里。
-
-## Messages 增长的完整轨迹
-
-| Turn | messages 数 | 增长原因 |
+| Turn | messages | 原因 |
 | --- | --- | --- |
-| 1 | 119 | 初始对话历史（前几轮的完整上下文） |
-| 2 | 121 | +2: assistant(text+tool_use) + user(tool_result) |
-| 3 | 123 | +2: 同上 |
-| 4 | 125 | +2: 同上 |
-| ... | ... | 每轮稳定 +2 |
-| 8 | 133 | Turn 7 的工具结果 + Turn 8 assistant 纯 text 回复 |
-| 9 | 135 | **用户发了新消息**（recap request），+2 |
-| 24 | 163 | 稳定累积到 163 条 |
+| 1 | 119 | 初始历史 |
+| 2 | 121 | +2 tool 回填 |
+| 9 | 135 | 用户新消息（recap）+2 |
 
-**关键发现**：messages 在这 24 轮中只增不减，未观察到主动裁剪历史的行为。token 用量会随对话推进而增长；但不能仅凭一份 trace 推断 Claude Code 在所有会话中都不会 compact 或裁剪上下文。
+**样本 C**：Turn 1→2→3 从 95→97→99；Turn 11 与 12 同为 109（SUGGESTION 不增长 messages，见第 7 章）。
 
-## Agent Loop：何时自动继续、何时停下来
+---
 
-Claude Code 的「自动干活」不是模型自己循环，而是 **harness 根据 API 响应里的 `stop_reason` 驱动内层 loop**。
+## 6. Agent Loop：何时自动续轮、何时停下
 
-### 两层循环
+### 通用规则
+
+Claude Code 有两层循环：
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│  外层：会话循环（终端 prompt 等你输入）                      │
-│    你打字 → 进入内层 → 内层结束 → 回到 prompt              │
-└─────────────────────────────────────────────────────────┘
-         │
-         ▼
-┌─────────────────────────────────────────────────────────┐
-│  内层：Agent Loop（一次用户指令内的自动多步）                │
-│    API → tool_use? → 本地执行 → 再 API → … → end_turn     │
-└─────────────────────────────────────────────────────────┘
+外层：终端 prompt 等你输入
+内层：一次输入内的 tool_use → 执行 → 再 API → … → end_turn
 ```
 
-### `stop_reason` 是内层 loop 的核心判据
+**内层是否继续，看 `response.body.stop_reason`**（harness 决定，不是模型「想不想继续」）：
 
-每条成功 API 响应的 `response.body.stop_reason`：
-
-| stop_reason | Agent Loop 行为 |
+| stop_reason | 行为 |
 | --- | --- |
-| **`tool_use`** | **不结束**。Claude Code 本地执行 tool → 把 `tool_result` 写入 `messages` → **立刻再发 API**（不等你输入） |
-| **`end_turn`** | **内层结束**。把 assistant 文本展示给你 → **等待下一条用户输入** |
-| `max_tokens` | 输出被截断，通常也停（两份 trace 中均未出现） |
+| `tool_use` | 执行 tool → 写 tool_result → **立即** 再请求 API |
+| `end_turn` | 展示回复 → **等你输入** |
+| `max_tokens` | 输出截断，通常也停（样本中未出现） |
 
-**模型不会「决定要不要继续 loop」**——它只输出 content block；是否继续由 Claude Code 读 `stop_reason` 后决定。
+一次你在终端说的一句话，trace 里可能对应 **多个 turn**。
 
-### 真实模式（trace_231138）
+### 在 trace 里怎么看
 
-用户说「全部卸载吧」时，Turn 3–5 形成典型 tool 链：
+每个 turn 的 `response.body.stop_reason` + 最后一个 `user` 是「你的话」还是 `[tool_result]`。
 
-| Turn | stop_reason | 触发来源 | 说明 |
-| --- | --- | --- | --- |
-| 3 | `tool_use` | 用户消息 | Bash ×2 |
-| 4 | `tool_use` | tool_result | 继续执行 |
-| 5 | `end_turn` | tool_result | 列出清单，**问你确认** → 内层结束 |
+### 证据举例
 
-用户确认后 Turn 6–7 再开一轮 tool 链，Turn 7 `end_turn` 汇报完成。
+**样本 B — 一句话 → 多 turn**（「全部卸载吧」）：
 
-**规律**：`tool_use → tool_use → … → end_turn`。一次你在终端里说的「一句话」，trace 里可能对应 **多个 API turn**。
-
-### 一次 API 可以带多个 tool
-
-Turn 12（trace_231138）：单次响应里 **4 个 Bash** → 下一 turn 继续 `tool_use` → 再 `end_turn`。
-
-Turn 21：单次响应里 **10 个 Bash** → 仍可能继续 loop。
-
-**结束条件不看「调了几个 tool」**，只看 **最后一次 API 是否 `end_turn`**。
-
-### 其他会让 loop 停下来的情况
-
-| 条件 | trace 里能否看到 |
-| --- | --- |
-| 模型 `end_turn` 且无需再调 tool | ✅ 最常见 |
-| `AskUserQuestion` 等需用户确认 | 本次未用；Turn 5 用文字提问代替 |
-| 上游 API/网络错误（502 等） | ✅ 见下文「Trace 缺口」 |
-| 用户 Esc / Ctrl+C | 通常无 jsonl 记录 |
-
-## 后台隐式请求：SUGGESTION MODE 与 RECAP
-
-除了主对话，Claude Code 还会发 **不等你输入** 的额外 API。它们也有 `end_turn`，但 **不是** 主 Agent Loop 的一部分。
-
-| 类型 | 如何识别（user message） | stop_reason | 作用 |
-| --- | --- | --- | --- |
-| **SUGGESTION MODE** | 含 `[SUGGESTION MODE:` | `end_turn` | 生成输入建议 chip |
-| **RECAP** | 含 `The user stepped away and is coming back` / `Recap in under` | `end_turn` | 你离开终端后回来时的简短摘要 |
-| **会话标题** | Turn 1 常由 Sonnet 生成，无 tools | `end_turn` | UI 标题，非主任务 |
-
-在 `trace_231138` 中：Turn 8/11/15 为 SUGGESTION；Turn 16/36 为 RECAP。
-
-排查 Agent Loop 时，应 **过滤这些 turn**，只看「你的真实指令 + tool 链 + 最终 `end_turn` 回复」。
-
-## `/resume` 如何恢复上下文
-
-`/resume` 不是只读历史浏览，而是**恢复一个可继续推理的会话状态**。目前观测到两种典型模式，差异主要在「恢复后第一条 API 由什么触发」。
-
-### 两个阶段（不变）
-
-1. **打开 resume 选择列表**：Claude Code 在终端列出可恢复会话。这个阶段**不一定**产生模型请求。一次复测中 claude-tap 创建了 `trace_222031.jsonl`，但文件 0 行，说明还没有上游 `/v1/messages` 请求。
-2. **选中某个历史会话并继续**：Claude Code 把本地持久化的完整对话（含 tool 链、图片、task-notification 等）重新打包进 `messages`，在用户输入、recap 或继续未完成任务时发给模型。
-
-因此，dashboard 在 `/resume` 列表打开时突然显示很多历史会话，**不等于** Claude Code 已经把这些历史全部发给模型。新的空 trace 只代表 claude-tap 已启动当前会话文件；是否发生模型请求，要看 jsonl 是否新增记录。
-
-### 模式 A：恢复后先 RECAP（trace_214139，2026-05-22）
-
-用户离开终端后再回来，Claude Code 可能注入 recap prompt：
-
-```
-The user stepped away and is coming back. Recap in under 40 words...
-```
-
-| 观察项 | 值 |
-| --- | --- |
-| `messages` | 169 条（恢复即大包） |
-| 首轮 `input_tokens` | 109,069（大量未命中 cache） |
-| `cache_creation_input_tokens` | 26,251 |
-| `context_management` | `clear_thinking_20251015` |
-| 首轮 stop_reason | `end_turn`（摘要，无 tool） |
-
-后续 `messages` 从 169 增长到 181，在同一恢复上下文上继续追加。
-
-### 模式 B：恢复后直接接用户新消息（trace_030150，2026-05-24）
-
-用户 `/resume` 选中之前的 TNTCloud 排查会话（与 `trace_231138` 同一线程），**没有 RECAP**，直接输入「我重启电脑了 咋还不行呢 也没开tun模式」。
-
-| 观察项 | 值 |
-| --- | --- |
-| `messages` | **95 条**（含完整历史：图片、卸载/重装、tool 链、task-notification） |
-| 首条 user message | 仍保留 `[Image #1]` + PNG block + 最早「TntCloud 节点超时」问题 |
-| 最后一条 user message | `<system-reminder>` skills 列表 + **用户新输入** |
-| 首轮 stop_reason | **`tool_use`**（4 个 Bash，立刻续排查） |
-| 首轮 `input_tokens` | 40,825 |
-| `cache_read_input_tokens` | 20,068（**部分前缀仍命中 cache**） |
-| `cache_creation_input_tokens` | 6,190 |
-| `context_management` | `clear_thinking_20251015` |
-
-**关键对比**：
-
-| | 模式 A（recap） | 模式 B（用户新消息） |
+| Turn | stop_reason | 触发 |
 | --- | --- | --- |
-| 恢复后首条 API 触发 | RECAP 隐式 user message | 用户真实输入 |
-| 首轮常见 stop_reason | `end_turn` | 可能是 `tool_use`（任务未完结时） |
-| Cache | 大包 + 高 `input_tokens` | 仍可能部分 `cache_read` |
-| RECAP 是否必须 | — | **否** |
+| 3 | `tool_use` | 用户消息，Bash ×2 |
+| 4 | `tool_use` | tool_result |
+| 5 | `end_turn` | 列出清单问你确认 |
 
-### 恢复后 messages 里有什么
+**样本 B — 单轮多 tool**：Turn 12 一次响应 4 个 Bash；Turn 21 一次 10 个 Bash；仍可能继续 `tool_use`。
 
-`trace_030150` Turn 1 的 95 条 messages 说明 `/resume` 恢复的不是「摘要」，而是**完整 transcript**，包括：
+**样本 C — resume 后立即 loop**：Turn 1 对用户新消息直接 `tool_use`（4 个 Bash），任务未完结时不先 `end_turn`。
 
-- 首条 user message 里的 **图片 block**（`image/png`，~170KB base64）及 `image-cache/{session-id}/` 引用
-- 完整 tool_use / tool_result 链（Bash 卸载、xattr、连通性测试等）
-- `<task-notification>` 等 Claude Code 内部通知
-- 每条新 turn 仍按 **+2** 规律增长（assistant + tool_result）
+---
 
-### 恢复后的失败与跳号
+## 7. 隐式请求：SUGGESTION、RECAP、标题
 
-`trace_030150` 中 Turn 3 返回 `tool_use` 后，Turn 4–6 因 **DNS 解析失败**（`Cannot connect to host aigc.sankuai.com`）未写入 jsonl，Turn 7 重试成功。这与 `trace_231138` 的 502 不同，但现象一样：**turn 序号跳号 ≠ viewer 丢 turn**。
+### 通用规则
 
-### 结论
+Claude Code 会发 **不等你输入** 的额外 API。它们也有 `end_turn`，但 **不是** 你在主对话里下的指令：
 
-- `/resume` = 恢复可继续推理的会话状态，不是只读历史页。
-- 恢复后**不一定**有 RECAP；用户直接说话也会触发首轮 API。
-- 首轮请求可能立刻进入 Agent Loop（`tool_use`），若任务尚未结束。
-- Prompt cache 在 resume 后**不一定全盘 miss**，稳定前缀（system 等）仍可能 `cache_read`。
+| 类型 | 识别方式（user message） | 作用 |
+| --- | --- | --- |
+| **SUGGESTION MODE** | 含 `[SUGGESTION MODE:` | 输入框建议 chip |
+| **RECAP** | 含 `stepped away` / `Recap in under` | 离开终端后回来时的短摘要 |
+| **会话标题** | Turn 1、Sonnet、无 tools | UI 标题 |
 
-## Token 与 Prompt Cache 的真实行为
+排查 Agent Loop 或算「你说了几轮」时，应 **过滤** 这些 turn。
 
-### 用量表（trace_205814）
+### 证据举例
 
-| Turn | input_tokens | cache_read | cache_create | output | 解读 |
-| --- | --- | --- | --- | --- | --- |
-| 1 | 74,600 | 19,997 | 6,112 | 173 | 首轮：大量 input 被计费，部分命中已有 cache |
-| 2 | **1** | 19,997 | **81,065** | 103 | 新上下文被大量写入 cache |
-| 3 | **1** | **101,062** | 1,392 | 103 | 几乎全部命中 cache |
-| 8 | 1 | 106,676 | 621 | **1,493** | 长 text 回复（wiki 内容生成） |
-| 9 | **82,758** | 26,109 | 0 | 74 | 用户新消息 + recap 触发 cache 结构变化 |
-| 10 | 82,732 | 19,997 | 6,112 | **4,404** | 大 output（写 wiki 文件） |
-| 20 | 1 | 119,113 | 681 | **5,000** | 最大 output（大文件写入） |
-
-**几个关键观察**：
-
-1. **`input_tokens = 1` 的含义**：不是说请求只有 1 个 token，而是「未被 cache 命中的新增 input 只有 1 个 token」。真实上下文在 `cache_read` + `cache_create` 里。
-2. **稳定追加 tool_result 时**：`cache_read` 高、`cache_create` 低。
-3. **用户新消息、recap、大结构变化时**：`cache_create` 暴涨，`input_tokens` 跳升。
-
-### Cache 由谁决定：harness + API，不是模型
-
-Prompt cache **不是模型在推理时选择的**，而是三方分工：
-
-| 角色 | 做什么 |
+| 样本 | 出现位置 |
 | --- | --- |
-| **Claude Code harness** | 在请求里加 `cache_control: { type: "ephemeral" }`，决定 cache 断点放哪 |
-| **Anthropic API** | 按前缀 hash 匹配，返回 `cache_read_input_tokens` / `cache_creation_input_tokens` |
-| **模型** | 正常生成；对 cache **无感知** |
+| B | SUGGESTION Turn 8/11/15；RECAP Turn 16/36 |
+| C | SUGGESTION Turn 11/23；**无 RECAP** |
+| A | Turn 9 用户离开 → recap 类 user message |
+| 214139 | resume 后首轮即 RECAP |
 
-在 `trace_231138` Turn 5 的请求里可以看到 harness 打的断点：
+**样本 C Turn 11→12**：messages 长度不变（109）—— SUGGESTION 回复不写回主 transcript 增长（或同轮替换），与正常 +2 不同。
 
-```
-system[1]  cache_control: ephemeral   ← 角色声明
-system[2]  cache_control: ephemeral   ← 长段行为规则
-messages[6].content[0]  cache_control: ephemeral   ← 上一轮 tool_result（滚动断点）
-```
+---
 
-对应 usage：
+## 8. Prompt Cache：谁决定、怎么读
 
-```
-input_tokens: 1
-cache_read_input_tokens: 20068
-cache_creation_input_tokens: 12739
-```
+### 通用规则
 
-`input_tokens=1` + 大 `cache_read` = 前缀 ~20k token 从 cache 读取，只有末尾增量按全价计费。
+Prompt cache **不是模型选的**，分工如下：
 
-**模型只能间接影响命中率**（对话变长、compact、换 model、tool 输出变大导致前缀变化），不能开关 cache。
+| 角色 | 职责 |
+| --- | --- |
+| **Claude Code harness** | 在 block 上标 `cache_control: { type: "ephemeral" }` |
+| **Anthropic API** | 前缀匹配 → `cache_read` / `cache_create` |
+| **模型** | 无感知，正常生成 |
 
-### 在 trace 里识别 cache
+常见断点：`system[1]`、`system[2]`、以及 **滚动到对话末尾** 的 block（如最近一条 `tool_result`）。
+
+读 usage 时注意：
+
+- **`input_tokens` 很小（如 1）** ≠ 请求只有 1 token，而是「未缓存的新增 input 很少」
+- 真实上下文量在 `cache_read_input_tokens` + `cache_creation_input_tokens`
+
+| 场景 | 典型 pattern |
+| --- | --- |
+| 稳定追加 tool_result | `input_tokens≈1`，`cache_read` 高 |
+| 用户新消息 / recap / 结构大变 | `input_tokens` 跳升，`cache_create` 涨 |
+| resume | 可能大包计费，也可能 **部分** `cache_read` |
+
+### 在 trace 里怎么看
 
 | 位置 | 字段 |
 | --- | --- |
-| 请求 | `request.body.*.cache_control` |
-| 响应 | `response.body.usage.cache_read_input_tokens` |
-| claude-tap `.log` 行尾 | `cache_read=… cache_create=…` |
+| 请求 | `*.cache_control` |
+| 响应 | `usage.cache_read_input_tokens`, `usage.cache_creation_input_tokens` |
+| `.log` 行尾 | `cache_read=… cache_create=…` |
 
-## Trace 缺口：上游失败不会进 jsonl
+### 证据举例
 
-`trace_231138` 里 turn 序号从 23 跳到 36——中间 Turn 24–35 **没有 jsonl 记录**，`.log` 显示 upstream **502**。
+**样本 A — 稳定工具链后 cache 命中**：
 
-`trace_030150` 里 Turn 4–6 同样缺失，`.log` 显示 **DNS 解析失败**（`Cannot connect to host aigc.sankuai.com`）。
+| Turn | input | cache_read | cache_create |
+| --- | --- | --- | --- |
+| 2 | 1 | 19,997 | 81,065 |
+| 3 | 1 | 101,062 | 1,392 |
 
-原因：claude-tap 在 upstream 异常时直接返回错误，**不会写入 trace jsonl**；Claude Code 内部的 turn 计数器仍可能递增。
+**样本 B，Turn 5**：`input=1`, `cache_read=20068`, `cache_create=12739`；断点在 `system[1/2]` + `messages[6].content[0]`。
 
-排查时要注意：
+**样本 C，Turn 1（resume 后）**：`input=40825`, `cache_read=20068` —— resume **不等于** 全盘 cache miss。
 
-- **`turn` 字段** = Claude Code 侧 API 调用序号（含失败、隐式请求）
-- **jsonl 行数** = 仅成功代理并落盘的请求
-- Viewer 若显示「Turn 37 of 25」，是 **turn 序号 vs 成功记录数** 混用，不一定是 viewer 过滤掉了 turn
+**样本 A，Turn 9（recap）**：`input=82758`, `cache_read=26109` —— 用户回来，结构变化，cache 重建。
 
-502 排查路径：先看 `.log` 里的 upstream 错误，再看 jsonl 中最后一个成功 turn 的 request/response。
+---
 
-## Tools：26 个工具暴露给模型
+## 9. `/resume`：会话恢复
 
-Claude Code 在每一轮都传递完整的 26 个工具 schema：
+### 通用规则
 
-```
-Agent, AskUserQuestion, Bash, CronCreate, CronDelete, CronList, Edit,
-EnterPlanMode, EnterWorktree, ExitPlanMode, ExitWorktree, Monitor,
-NotebookEdit, PushNotification, Read, ScheduleWakeup, Skill,
-TaskCreate, TaskGet, TaskList, TaskOutput, TaskStop, TaskUpdate,
-WebFetch, WebSearch, Write
-```
+`/resume` = 恢复 **可继续推理** 的会话状态，不是只读历史浏览器。
 
-**观察**：
+**两阶段**：
 
-- Tools 列表在整个会话中**不变**——固定 token 开销。
-- 模型不会用到全部工具——`trace_205814` 主要用了 `Read`、`Bash`、`Write`、`Edit`、`WebFetch`；`trace_231138` 几乎全是 `Bash`。
+1. **打开列表**：可能 **零** API 请求（空 jsonl 文件正常）
+2. **选中继续**：本地完整 transcript 打进 `messages`（含图片、tool 链、task-notification）
 
-## 响应结构：thinking + text + tool_use
+**恢复后第一条 API 的触发器**（观测到的几种，非互斥）：
 
-模型的 response content 是一个 block 列表，可能包含：
+| 触发 | 首轮常见表现 |
+| --- | --- |
+| RECAP 隐式 prompt | `end_turn` 短摘要 |
+| 用户直接输入 | 可能立刻 `tool_use` |
+| 未完成任务自动续 | `tool_use` 链 |
 
-| Block type | 含义 | trace_205814 |
+**RECAP 不是 resume 的必经步骤。**
+
+### 证据举例
+
+| | 样本 214139 | 样本 C |
 | --- | --- | --- |
-| `thinking` | 推理 block，**不回填**到下轮 messages | Turn 1, 9, 10 |
-| `text` | 面向用户的文本输出 | 大多数 turn |
-| `tool_use` | 工具调用请求 | 大多数 turn |
+| 触发 | RECAP | 用户：「我重启了还不行」 |
+| Turn 1 messages | 169 | 95 |
+| Turn 1 stop_reason | `end_turn` | `tool_use` |
+| Turn 1 input_tokens | 109,069 | 40,825（部分 cache_read） |
 
-**Thinking 不是每轮都有**。24 轮里只有 3 轮有 thinking——首轮、用户回来、大任务开始。工具连续调用阶段（Turn 2–7, 11–24）模型直接输出 `tool_use`，不加 thinking。
+**样本 C 恢复的 95 条** 包含：样本 B 的截图、卸载/重装/xattr 全链路 —— 证明 resume 是 **完整 transcript**，不是摘要。
 
-## 用 Trace 调试行为的实际路径
+---
 
-### 例 1：为什么 Turn 10 output 特别大（trace_205814）
+## 10. 响应结构：thinking、text、tool_use
 
-1. **看 Turn 10 response**：thinking + text + tool_use (Write)。
-2. **看 tool_use input**：Write 一个 wiki 文件，content 很长。
-3. **看 Turn 9**：recap request，用户离开后回来。
-4. **看 cache**：Turn 9 cache 结构变化，Turn 10 重新 cache_create。
-5. **结论**：recap 后开启新任务，output 大 → 耗时长。
+### 通用规则
 
-### 例 2：为什么 turn 序号跳号（trace_231138）
+`response.body.content[]` 可能含：
 
-1. **看 jsonl turn 序列**：23 之后直接 36。
-2. **看 `.log`**：Turn 24–35 区间 upstream 502。
-3. **结论**：失败请求未落盘，不是 viewer 过滤。
+| type | 回填到下轮 messages？ | 何时常见 |
+| --- | --- | --- |
+| `thinking` | **否** | 重新理解意图：首轮、用户回来、大任务开始 |
+| `text` | 是（assistant message） | 几乎每轮 |
+| `tool_use` | 是（assistant message） | 需要执行工具时 |
 
-### 例 3：Agent 为什么还在跑 Bash（trace_231138 Turn 38–45）
+工具连续调用阶段常 **无 thinking**，直接 `tool_use`。
 
-1. **看 stop_reason**：连续 `tool_use`，尚未 `end_turn`。
-2. **看 messages 末尾**：tool_result 不断追加。
-3. **结论**：内层 Agent Loop 仍在进行，harness 自动续轮，无需用户输入。
+### 证据举例
 
-## 与 viewer 的结构对应
+**样本 A**：24 轮中仅 Turn 1、9、10 有 thinking —— 对应「首次理解」「用户回来」「开始写 wiki 大任务」。
+
+**样本 B Turn 1**：Sonnet 仅 `end_turn` text，无 tool —— 标题生成。
+
+---
+
+## 11. Trace 缺口与排错
+
+### 通用规则
+
+claude-tap **只记录成功代理** 的上游请求。失败时：
+
+- jsonl **无记录**
+- Claude Code **turn 计数器仍递增**
+- `.log` 有 upstream 错误
+
+因此：
+
+- **`turn` 字段** = 客户端 API 调用序号（含失败、隐式请求）
+- **jsonl 行数** = 成功落盘数
+- Viewer「Turn 37 of 25」= 序号 vs 记录数混用，**不一定是丢 turn**
+
+常见失败类型：502、DNS 解析失败、连接超时等。
+
+### 排错步骤（通用）
+
+1. 看 jsonl turn 序列是否有跳号
+2. 看同名 `.log` 跳号区间的 error
+3. 看最后一个成功 turn 的 request/response，理解失败前在做什么
+
+### 证据举例
+
+| 样本 | 缺失 turn | `.log` 原因 |
+| --- | --- | --- |
+| B | 24–35 | upstream 502 |
+| C | 4–6 | `Cannot connect to host aigc.sankuai.com`（DNS） |
+
+**样本 A — 慢 turn 排查**（Turn 10 output 4404）：
+
+1. Turn 10 response：`thinking` + `Write` 长 content
+2. Turn 9：recap 后 cache 结构变化
+3. 结论：大 output + 重新理解上下文，不是「模型卡住」
+
+**样本 C — resume 后还在 Bash**（Turn 24–25）：连续 `tool_use` + messages 末尾 tool_result → 内层 loop 未结束。
+
+---
+
+## 12. Viewer 字段对照
 
 | Viewer section | Trace 字段 |
 | --- | --- |
@@ -419,17 +464,36 @@ WebFetch, WebSearch, Write
 | Token Usage | `response.body.usage` |
 | Structural Diff | 相邻 turn 的 `request.body` 差异 |
 
-## 小结
+---
 
-从真实 trace 可以得出 Claude Code 上下文与运行时的核心规则：
+## 速查：核心规则一览
 
-1. **System prompt 稳定**：同一会话内通常不变，由 Claude Code 客户端固定注入。
-2. **运行时上下文通过 `<system-reminder>` 注入首条 user message**：skills、CLAUDE.md、项目配置。
-3. **Messages 在观测到的会话里只增不减**：工具轮次多数 +2（assistant + tool_result）。
-4. **Agent Loop 由 `stop_reason` 驱动**：`tool_use` 自动续轮，`end_turn` 停下来等你；一次用户输入可对应多个 API turn。
-5. **SUGGESTION / RECAP / 标题生成是后台隐式 API**：有 `end_turn`，但不等于主 Agent Loop 结束或开始。
-6. **`/resume` 恢复完整 transcript**：不一定有 RECAP；用户新输入或 recap 均可触发首轮 API；任务未完结时可能直接 `tool_use`；cache 可部分命中。
-7. **Prompt Cache 是 harness 工程 + API 基础设施**：Claude Code 标 `cache_control`，模型不参与决策。
-8. **Tools 全量传递**：26 个工具每轮都传，schema 是固定开销。
-9. **失败的上游请求可能不在 jsonl 里**：用 `.log` + turn 跳号排查。
-10. **Thinking 主要在重新理解意图时出现**：工具连续调用阶段通常没有 thinking。
+| # | 规则 |
+| --- | --- |
+| 1 | 每轮 API = 完整 `system` + 完整 `messages` + 全量 26 tools |
+| 2 | 运行时上下文在首条 user 的 `<system-reminder>`，不在 system |
+| 3 | messages 观测到的会话里只增不减；tool 轮次多数 +2 |
+| 4 | Agent Loop 由 `stop_reason` 驱动：`tool_use` 续轮，`end_turn` 等你 |
+| 5 | SUGGESTION / RECAP / 标题是隐式 API，分析主对话时要过滤 |
+| 6 | Prompt cache 由 harness 标 `cache_control`，模型不参与 |
+| 7 | `/resume` 恢复完整 transcript；RECAP 可选；可能直接 `tool_use` |
+| 8 | jsonl 缺 turn 时先查 `.log` upstream 错误，不是 viewer 过滤 |
+| 9 | thinking 主要在「重新理解意图」时出现，工具链中常省略 |
+
+---
+
+## 章节 ↔ 样本 交叉索引
+
+| 章节 | 首选样本 | 补充样本 |
+| --- | --- | --- |
+| 请求结构 | A Turn 1 | C Turn 1 |
+| System Prompt | A / B / C 任意 | — |
+| Messages 注入 | A 首条 user | B 图片；C resume 末条 |
+| Tools | A Read/Write | B/C Bash；B Turn 1 无 tools |
+| messages +2 | A Turn 2 | C Turn 1→3 |
+| Agent Loop | B Turn 3–7 | C Turn 1 |
+| 隐式请求 | B SUGGESTION/RECAP | C 无 RECAP；214139 RECAP |
+| Prompt Cache | A Turn 2–3 | B Turn 5；C Turn 1 |
+| `/resume` | C | 214139 |
+| Trace 缺口 | B 502 | C DNS |
+| thinking | A Turn 1/9/10 | B 标题 Turn |
