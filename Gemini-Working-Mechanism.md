@@ -2,7 +2,7 @@
 
 本文不是要求读者拿到某一份 `.traces/` 文件再逐行对照，而是总结 `claude-tap` 在 Gemini CLI 会话中通常能观察到的链路、字段和诊断方法。文中的例子来自一次本地捕获的真实 trace，但所有路径、模型名和字段都应理解为“观察样本”，不是 Google 官方接口文档。
 
-如果你还不了解 `claude-tap` 是怎么抓到这些请求的，先看 [[观察机制详解|How-Claude-Code-Is-Observed]]；如果你想对照其他工具的上下文方式，可以看 [[Claude Code 上下文管理|Claude-Code-Context]] 和 [[Codex 工作机制|Codex-Working-Mechanism]]。
+如果你还不了解 `claude-tap` 是怎么抓到这些请求的，先看 [[观察机制详解|How-Claude-Code-Is-Observed]]；如果你想对照其他工具的上下文方式，可以看 [[Claude Code 上下文、Agent Loop 与 Prompt Cache|Claude-Code-Context]] 和 [[Codex 工作机制|Codex-Working-Mechanism]]。
 
 ## 先给一个整体结论
 

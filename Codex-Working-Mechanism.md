@@ -2,7 +2,7 @@
 
 本文用一份真实 Codex CLI 会话解释 Codex 的工作机制。数据来自本地捕获的一份 trace：`.traces/2026-05-17/trace_213728.jsonl`。这个 trace 共 18 条记录，其中 6 条是模型列表请求，12 条是真正的 `gpt-5.5` Responses 请求。
 
-如果你还没有理解 `claude-tap` 是怎么抓到这些请求的，先看 [[观察机制详解|How-Claude-Code-Is-Observed]]；如果你想对照 Claude Code 的上下文方式，可以看 [[Claude Code 上下文管理|Claude-Code-Context]]。
+如果你还没有理解 `claude-tap` 是怎么抓到这些请求的，先看 [[观察机制详解|How-Claude-Code-Is-Observed]]；如果你想对照 Claude Code 的上下文方式，可以看 [[Claude Code 上下文、Agent Loop 与 Prompt Cache|Claude-Code-Context]]。
 
 ## 先给一个整体结论
 
