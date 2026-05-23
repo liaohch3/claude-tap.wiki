@@ -1,11 +1,12 @@
 # Claude Code 上下文、Agent Loop 与 Prompt Cache
 
-本文用两份真实 trace 说明 Claude Code 如何把上下文发给模型、如何自动多步执行工具、以及 prompt cache 由谁控制。
+本文用多份真实 trace 说明 Claude Code 如何把上下文发给模型、如何自动多步执行工具、以及 prompt cache 由谁控制。
 
 | Trace | 场景 | 日期 | 轮次 | 模型 |
 | --- | --- | --- | --- | --- |
 | `trace_205814.jsonl` | 用 Claude Code 学习 claude-tap 项目 | 2026-05-18 | 24 | `aws.claude-opus-4.6` |
 | `trace_231138.jsonl` | 排查 TNTCloud 代理超时、批量卸载应用 | 2026-05-23 | 29+（含 turn 序号跳号） | Opus + Sonnet（Turn 1 标题） |
+| `trace_030150.jsonl` | `/resume` 恢复上述 TNTCloud 会话后继续排查 | 2026-05-24 | 25（jsonl 缺 Turn 4–6） | `aws.claude-opus-4.6` |
 
 如果你还不了解这些数据是怎么拿到的，请先看 [[观察机制详解|How-Claude-Code-Is-Observed]]。
 
@@ -211,28 +212,76 @@ Turn 21：单次响应里 **10 个 Bash** → 仍可能继续 loop。
 
 ## `/resume` 如何恢复上下文
 
-`trace_214139.jsonl`（2026-05-22）记录了 `/resume` 后继续任务的典型场景。需要分两个阶段看：
+`/resume` 不是只读历史浏览，而是**恢复一个可继续推理的会话状态**。目前观测到两种典型模式，差异主要在「恢复后第一条 API 由什么触发」。
+
+### 两个阶段（不变）
 
 1. **打开 resume 选择列表**：Claude Code 在终端列出可恢复会话。这个阶段**不一定**产生模型请求。一次复测中 claude-tap 创建了 `trace_222031.jsonl`，但文件 0 行，说明还没有上游 `/v1/messages` 请求。
-2. **选中某个历史会话并继续**：一旦需要恢复现场、生成 recap，或继续原任务，Claude Code 会把历史重新打包进 `messages` 并发给模型。
+2. **选中某个历史会话并继续**：Claude Code 把本地持久化的完整对话（含 tool 链、图片、task-notification 等）重新打包进 `messages`，在用户输入、recap 或继续未完成任务时发给模型。
 
 因此，dashboard 在 `/resume` 列表打开时突然显示很多历史会话，**不等于** Claude Code 已经把这些历史全部发给模型。新的空 trace 只代表 claude-tap 已启动当前会话文件；是否发生模型请求，要看 jsonl 是否新增记录。
 
-这份 trace 的首轮请求有几个关键信号：
+### 模式 A：恢复后先 RECAP（trace_214139，2026-05-22）
+
+用户离开终端后再回来，Claude Code 可能注入 recap prompt：
+
+```
+The user stepped away and is coming back. Recap in under 40 words...
+```
 
 | 观察项 | 值 |
 | --- | --- |
-| API path | `/v1/messages?beta=true` |
-| request body | 约 422KB |
-| `messages` | 169 条 |
-| `tools` | 26 个 |
-| `input_tokens` | 109,069 |
+| `messages` | 169 条（恢复即大包） |
+| 首轮 `input_tokens` | 109,069（大量未命中 cache） |
 | `cache_creation_input_tokens` | 26,251 |
 | `context_management` | `clear_thinking_20251015` |
+| 首轮 stop_reason | `end_turn`（摘要，无 tool） |
 
-后续 `messages` 从 169 增长到 181，说明 Claude Code 在同一个恢复出的上下文上继续追加，而不是开启空会话。
+后续 `messages` 从 169 增长到 181，在同一恢复上下文上继续追加。
 
-**结论**：`/resume` 更接近「恢复一个可继续推理的会话状态」，而不是「打开只读历史记录页」。
+### 模式 B：恢复后直接接用户新消息（trace_030150，2026-05-24）
+
+用户 `/resume` 选中之前的 TNTCloud 排查会话（与 `trace_231138` 同一线程），**没有 RECAP**，直接输入「我重启电脑了 咋还不行呢 也没开tun模式」。
+
+| 观察项 | 值 |
+| --- | --- |
+| `messages` | **95 条**（含完整历史：图片、卸载/重装、tool 链、task-notification） |
+| 首条 user message | 仍保留 `[Image #1]` + PNG block + 最早「TntCloud 节点超时」问题 |
+| 最后一条 user message | `<system-reminder>` skills 列表 + **用户新输入** |
+| 首轮 stop_reason | **`tool_use`**（4 个 Bash，立刻续排查） |
+| 首轮 `input_tokens` | 40,825 |
+| `cache_read_input_tokens` | 20,068（**部分前缀仍命中 cache**） |
+| `cache_creation_input_tokens` | 6,190 |
+| `context_management` | `clear_thinking_20251015` |
+
+**关键对比**：
+
+| | 模式 A（recap） | 模式 B（用户新消息） |
+| --- | --- | --- |
+| 恢复后首条 API 触发 | RECAP 隐式 user message | 用户真实输入 |
+| 首轮常见 stop_reason | `end_turn` | 可能是 `tool_use`（任务未完结时） |
+| Cache | 大包 + 高 `input_tokens` | 仍可能部分 `cache_read` |
+| RECAP 是否必须 | — | **否** |
+
+### 恢复后 messages 里有什么
+
+`trace_030150` Turn 1 的 95 条 messages 说明 `/resume` 恢复的不是「摘要」，而是**完整 transcript**，包括：
+
+- 首条 user message 里的 **图片 block**（`image/png`，~170KB base64）及 `image-cache/{session-id}/` 引用
+- 完整 tool_use / tool_result 链（Bash 卸载、xattr、连通性测试等）
+- `<task-notification>` 等 Claude Code 内部通知
+- 每条新 turn 仍按 **+2** 规律增长（assistant + tool_result）
+
+### 恢复后的失败与跳号
+
+`trace_030150` 中 Turn 3 返回 `tool_use` 后，Turn 4–6 因 **DNS 解析失败**（`Cannot connect to host aigc.sankuai.com`）未写入 jsonl，Turn 7 重试成功。这与 `trace_231138` 的 502 不同，但现象一样：**turn 序号跳号 ≠ viewer 丢 turn**。
+
+### 结论
+
+- `/resume` = 恢复可继续推理的会话状态，不是只读历史页。
+- 恢复后**不一定**有 RECAP；用户直接说话也会触发首轮 API。
+- 首轮请求可能立刻进入 Agent Loop（`tool_use`），若任务尚未结束。
+- Prompt cache 在 resume 后**不一定全盘 miss**，稳定前缀（system 等）仍可能 `cache_read`。
 
 ## Token 与 Prompt Cache 的真实行为
 
@@ -294,9 +343,11 @@ cache_creation_input_tokens: 12739
 
 ## Trace 缺口：上游失败不会进 jsonl
 
-`trace_231138` 里 turn 序号从 23 跳到 36——中间 Turn 24–35 **没有 jsonl 记录**，但 `.log` 显示 upstream `502` 连接失败。
+`trace_231138` 里 turn 序号从 23 跳到 36——中间 Turn 24–35 **没有 jsonl 记录**，`.log` 显示 upstream **502**。
 
-原因：claude-tap 在 upstream 异常时直接返回 502，**不会写入 trace jsonl**；Claude Code 内部的 turn 计数器仍可能递增。
+`trace_030150` 里 Turn 4–6 同样缺失，`.log` 显示 **DNS 解析失败**（`Cannot connect to host aigc.sankuai.com`）。
+
+原因：claude-tap 在 upstream 异常时直接返回错误，**不会写入 trace jsonl**；Claude Code 内部的 turn 计数器仍可能递增。
 
 排查时要注意：
 
@@ -377,7 +428,7 @@ WebFetch, WebSearch, Write
 3. **Messages 在观测到的会话里只增不减**：工具轮次多数 +2（assistant + tool_result）。
 4. **Agent Loop 由 `stop_reason` 驱动**：`tool_use` 自动续轮，`end_turn` 停下来等你；一次用户输入可对应多个 API turn。
 5. **SUGGESTION / RECAP / 标题生成是后台隐式 API**：有 `end_turn`，但不等于主 Agent Loop 结束或开始。
-6. **`/resume` 恢复可继续推理的上下文**：是否立即发模型请求取决于 recap、未完成任务或新输入。
+6. **`/resume` 恢复完整 transcript**：不一定有 RECAP；用户新输入或 recap 均可触发首轮 API；任务未完结时可能直接 `tool_use`；cache 可部分命中。
 7. **Prompt Cache 是 harness 工程 + API 基础设施**：Claude Code 标 `cache_control`，模型不参与决策。
 8. **Tools 全量传递**：26 个工具每轮都传，schema 是固定开销。
 9. **失败的上游请求可能不在 jsonl 里**：用 `.log` + turn 跳号排查。
