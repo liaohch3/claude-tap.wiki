@@ -4,7 +4,7 @@
 - [[项目产品介绍|Product-Overview]]
 - [[项目架构介绍|Architecture]]
 - [[观察机制详解|How-Claude-Code-Is-Observed]]
-- [[Claude Code 上下文管理|Claude-Code-Context]]
+- [[Claude Code 上下文、Agent Loop 与 Prompt Cache|Claude-Code-Context]]
 - [[Codex 工作机制|Codex-Working-Mechanism]]
 - [[Gemini 工作机制|Gemini-Working-Mechanism]]
 - [[Antigravity 工作机制|Antigravity-Working-Mechanism]]

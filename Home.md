@@ -19,7 +19,7 @@
 1. [[项目产品介绍|Product-Overview]]
 2. [[项目架构介绍|Architecture]]
 3. [[观察机制详解：如何拦截 Agent 流量|How-Claude-Code-Is-Observed]]
-4. [[Claude Code 上下文管理|Claude-Code-Context]]
+4. [[Claude Code 上下文、Agent Loop 与 Prompt Cache|Claude-Code-Context]]
 5. [[Codex 工作机制：从真实 Trace 理解|Codex-Working-Mechanism]]
 6. [[Gemini 工作机制：从真实 Trace 理解|Gemini-Working-Mechanism]]
 7. [[Antigravity 工作机制：从真实 Trace 理解|Antigravity-Working-Mechanism]]
