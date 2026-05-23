@@ -1,0 +1,8 @@
+03:05:15 [Turn 3] → POST /v1/messages (model=aws.claude-opus-4.6, stream=True, upstream=https://aigc.sankuai.com/v1/anthropic/v1/messages?beta=true)
+03:05:24 [Turn 3] ← 200 stream done (9106ms, in=43007 out=172 cache_read=0 cache_create=26258)
+03:05:29 [Turn 4] → POST /v1/messages (model=aws.claude-opus-4.6, stream=True, upstream=https://aigc.sankuai.com/v1/anthropic/v1/messages?beta=true)
+03:05:29 [Turn 4] upstream error while requesting https://aigc.sankuai.com/v1/anthropic/v1/messages?beta=true: Cannot connect to host aigc.sankuai.com:443 ssl:default [nodename nor servname provided, or not known]  -- Check that the target (https://aigc.sankuai.com/v1/anthropic) is reachable.
+03:05:29 [Turn 5] → POST /v1/messages (model=aws.claude-opus-4.6, stream=True, upstream=https://aigc.sankuai.com/v1/anthropic/v1/messages?beta=true)
+03:05:29 [Turn 5] upstream error while requesting https://aigc.sankuai.com/v1/anthropic/v1/messages?beta=true: Cannot connect to host aigc.sankuai.com:443 ssl:default [nodename nor servname provided, or not known]  -- Check that the target (https://aigc.sankuai.com/v1/anthropic) is reachable.
+03:05:30 [Turn 6] → POST /v1/messages (model=aws.claude-opus-4.6, stream=True, upstream=https://aigc.sankuai.com/v1/anthropic/v1/messages?beta=true)
+03:05:30 [Turn 6] upstream error while requesting https://aigc.sankuai.com/v1/anthropic/v1/messages?beta=true: Cannot connect to host aigc.sankuai.com:443 ssl:default [nodename nor servname provided, or not known]  -- Check that the target (https://aigc.sankuai.com/v1/anthropic) is reachable.

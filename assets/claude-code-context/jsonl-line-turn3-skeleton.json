@@ -1,0 +1,57 @@
+{
+  "turn": 3,
+  "timestamp": "2026-05-23T15:25:29.869958+00:00",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages?beta=true",
+    "body": {
+      "model": "aws.claude-opus-4.6",
+      "system": "[3 blocks, see below]",
+      "messages": "[3 messages at this turn, see messages-turn3-chain.json]",
+      "tools": "[26 tools, omitted]",
+      "stream": true
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "stop_reason": "tool_use",
+      "usage": {
+        "input_tokens": 5298,
+        "output_tokens": 357,
+        "cache_creation_input_tokens": 6190,
+        "cache_read_input_tokens": 20068,
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 0,
+          "ephemeral_5m_input_tokens": 6190
+        }
+      },
+      "content": [
+        {
+          "type": "thinking",
+          "thinking": "The user wants me to uninstall TntCloud and all its configurations from their Mac. Let me find what …"
+        },
+        {
+          "type": "text",
+          "text": "我来查找并卸载 TntCloud 及其所有配置文件。"
+        },
+        {
+          "type": "tool_use",
+          "name": "Bash",
+          "input": {
+            "command": "find /Applications -maxdepth 1 -iname \"*tnt*\" -o -iname \"*clash*\" -o -iname \"*cloud*\" 2>/dev/null; ls ~/Library/Application\\ Support/ 2>/dev/null | grep -i -E \"tnt|clash|cloud\"; ls ~/Library/Preferences/ 2>/dev/null | grep -i -E \"tnt|clash|cloud\"",
+            "description": "Search for TntCloud app and config files"
+          }
+        },
+        {
+          "type": "tool_use",
+          "name": "Bash",
+          "input": {
+            "command": "mdfind \"kMDItemDisplayName == '*tnt*'c\" 2>/dev/null; mdfind \"kMDItemDisplayName == '*TNT*'\" 2>/dev/null",
+            "description": "Use Spotlight to find TntCloud related files"
+          }
+        }
+      ]
+    }
+  }
+}
