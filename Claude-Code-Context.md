@@ -44,6 +44,10 @@ Claude Code 的工作机制可以先压成五句话：
 
 这些数字已经说明一件事：Claude Code 并不是“想起来”了之前发生什么，而是把越来越多的上下文和工具证据放进后续请求里。所谓记忆，更接近“每轮重读案卷”，再加上 prompt cache 复用前面重复的部分。
 
+把这份 trace 放进 `claude-tap` viewer，第一眼看到的就是这种“案卷感”：左侧是一轮轮 API，右侧是 System、Messages、Response 和 Token Usage。它不是聊天截图，而是 Claude Code 每次真正发给模型的工作现场。
+
+![claude-tap viewer 总览：左侧是 turn 列表，右侧是 System Prompt、Messages、Response 和 Token Usage](assets/claude-code-context/01-viewer-overview.png)
+
 ## 一轮请求长什么样
 
 打开 trace 后，最重要的不是先读回复，而是先看 request。Claude Code 发给模型的核心结构通常长这样：
@@ -71,6 +75,10 @@ Claude Code 的工作机制可以先压成五句话：
 | [`messages-turn3-chain.json`](assets/claude-code-context/messages-turn3-chain.json) | `user -> assistant tool_use -> user tool_result` 怎么串起来 |
 | [`excerpt-B-turn5.json`](assets/claude-code-context/excerpt-B-turn5.json) | 一个以 `end_turn` 收尾的回合 |
 | [`excerpt-C-turn1.json`](assets/claude-code-context/excerpt-C-turn1.json) | `/resume` 后第一轮也可能带大量历史 messages |
+
+在 viewer 里展开 Turn 3，会更直观：上面是固定的 System Prompt，中间是按时间排列的 Messages，下面是模型返回的 `tool_use`。这张图就是“Claude Code 一轮请求”的剖面图。
+
+![Turn 3：System Prompt、Messages 和 tool_use 同屏展开](assets/claude-code-context/02-viewer-turn3-tool-use.png)
 
 这里有三个层次最值得看。
 
@@ -168,6 +176,10 @@ Claude Code 的多轮不是“只保留摘要”。至少在这份样本里，�
 | `cache_read_input_tokens` | 命中的缓存输入 |
 | `cache_creation_input_tokens` | 本轮新写入 cache 的输入 |
 | `output_tokens` | 模型实际生成的输出 |
+
+下面这张 Turn 5 截图很典型：顶栏里能同时看到 Input、Cache Read、Cache Create。它把“上下文很长，但新增输入很少”这件事可视化了。
+
+![Turn 5：Token Usage 显示 Input、Cache Read、Cache Create 和 Output](assets/claude-code-context/03-viewer-turn5-end-turn.png)
 
 ## stop_reason：谁来决定下一步
 
