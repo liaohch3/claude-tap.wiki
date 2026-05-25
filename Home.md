@@ -19,7 +19,7 @@
 1. [[项目产品介绍|Product-Overview]]
 2. [[项目架构介绍|Architecture]]
 3. [[观察机制详解：如何拦截 Agent 流量|How-Claude-Code-Is-Observed]]
-4. [[Claude Code 上下文、Agent Loop 与 Prompt Cache|Claude-Code-Context]]
+4. [[Claude Code工作机制|Claude-Code-Context]]
 5. [[Codex 工作机制：从真实 Trace 理解|Codex-Working-Mechanism]]
 6. [[Gemini 工作机制：从真实 Trace 理解|Gemini-Working-Mechanism]]
 7. [[Antigravity 工作机制：从真实 Trace 理解|Antigravity-Working-Mechanism]]
@@ -37,7 +37,7 @@
 
 - 从产品视角理解 `claude-tap` 解决的问题。
 - 从架构视角理解 reverse proxy、forward proxy、SSE、WebSocket、trace writer 和 viewer 的协作关系。
-- 从 Claude Code 的请求结构理解 coding agent 的上下文管理方式。
+- 从 Claude Code 的工作机制理解 coding agent 的上下文管理方式。
 - 从 Codex 的 Responses API、WebSocket、typed input 和 compact 机制理解它的 agent runtime。
 - 从 Antigravity 的 `CLOUD_CODE_URL` bridge 理解某些客户端为什么需要 forward proxy 加原生模型 URL 覆盖。
 - 对比不同 agent 的认证、上游 target、传输方式和 trace 可读性。

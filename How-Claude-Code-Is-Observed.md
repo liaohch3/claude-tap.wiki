@@ -314,6 +314,6 @@ sequenceDiagram
 ## 延伸阅读
 
 - [[项目架构介绍|Architecture]] — 模块协作关系
-- [[Claude Code 上下文、Agent Loop 与 Prompt Cache|Claude-Code-Context]] — 从 trace 里看 Claude Code 请求结构与 agent loop
+- [[Claude Code工作机制|Claude-Code-Context]] — 从 trace 里看 Claude Code 请求结构与 agent loop
 - [[当前支持 Agent 横向对比|Agent-Comparison]] — 各 agent 认证/传输/schema 对比
 - [[案例笔记|Case-Studies]] — DeepSeek、Codex OAuth、Hermes gateway 等实际案例
