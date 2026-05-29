@@ -19,7 +19,7 @@
 1. [[项目产品介绍|Product-Overview]]
 2. [[项目架构介绍|Architecture]]
 3. [[观察机制详解：如何拦截 Agent 流量|How-Claude-Code-Is-Observed]]
-4. [[Claude Code工作机制|Claude-Code-Context]]
+4. [[Claude Code 工作机制（9 篇系列）|Claude-Code-Context-Index]]
 5. [[Codex 工作机制：从真实 Trace 理解|Codex-Working-Mechanism]]
 6. [[Gemini 工作机制：从真实 Trace 理解|Gemini-Working-Mechanism]]
 7. [[Antigravity 工作机制：从真实 Trace 理解|Antigravity-Working-Mechanism]]
@@ -32,6 +32,12 @@
 ## 一句话理解项目
 
 `claude-tap` 是一个本地代理和 trace viewer。它把 Claude Code、Codex CLI、Gemini CLI、Kimi CLI、OpenCode、Pi、Hermes Agent、Cursor CLI、Qoder CLI、Antigravity CLI 等 coding agent 的真实 API 流量抓下来，让你能看到系统提示词、对话历史、工具 schema、工具调用、工具结果、流式响应、token 用量和请求 diff。
+
+## 深入阅读：Claude Code 工作机制（9 篇）
+
+本系列通过 claude-tap 抓取的真实 API trace，逆向分析 Claude Code 的运行时行为——涵盖请求结构、Agent Loop、上下文压缩、Skills、Memory、Task、Plan Mode、MCP 集成、子代理共 9 篇。
+
+➡️ **[[系列索引|Claude-Code-Context-Index]]**
 
 ## 学习目标
 

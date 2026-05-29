@@ -1,4 +1,4 @@
-# 观察机制详解：claude-tap 如何拦截 Agent 流量
+# 观察机制详解：如何拦截 Agent 流量
 
 这一页从实现层面解释 `claude-tap` 是如何拦截、记录和还原所有 coding agent 的 API 流量的。如果你只想知道"trace 里能看到什么"，请看 [[如何阅读一份 Trace|Reading-Traces]]；这里讲的是"这些东西是怎么拿到的"。
 

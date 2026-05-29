@@ -3,7 +3,7 @@
 - [[Home]]
 - [[项目产品介绍|Product-Overview]]
 - [[项目架构介绍|Architecture]]
-- [[观察机制详解|How-Claude-Code-Is-Observed]]
+- [[观察机制详解：如何拦截 Agent 流量|How-Claude-Code-Is-Observed]]
 - [[如何阅读一份 Trace|Reading-Traces]]
 
 **Claude Code 工作机制（9 篇）**

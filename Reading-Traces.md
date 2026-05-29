@@ -122,4 +122,10 @@ Diff 适合比较相邻请求：
 5. 用 diff 验证上下文增长。
 6. 最后看 token 和 cache。
 
-这样才能把 agent 的“行为结果”还原成“上下文因果链”。
+这样才能把 agent 的”行为结果”还原成”上下文因果链”。
+
+## 延伸阅读
+
+如果你想深入理解 trace 里看到的 system-reminder 注入、tool_use 循环、上下文压缩、子代理折叠等行为背后的机制，推荐阅读：
+
+➡️ **[[Claude Code 工作机制（9 篇系列）|Claude-Code-Context-Index]]**
