@@ -4,12 +4,30 @@
 - [[项目产品介绍|Product-Overview]]
 - [[项目架构介绍|Architecture]]
 - [[观察机制详解|How-Claude-Code-Is-Observed]]
-- [[Claude Code工作机制|Claude-Code-Context]]
+- [[如何阅读一份 Trace|Reading-Traces]]
+
+**Claude Code 工作机制（9 篇）**
+
+- [[系列索引|Claude-Code-Context-Index]]
+- [[（一）请求结构全解|Claude-Code-Context-1]]
+- [[（二）Agent Loop|Claude-Code-Context-2]]
+- [[（三）上下文压缩|Claude-Code-Context-3]]
+- [[（四）Skills 技能系统|Claude-Code-Context-4]]
+- [[（五）Memory 记忆系统|Claude-Code-Context-5]]
+- [[（六）Task 与后台通知|Claude-Code-Context-6]]
+- [[（七）Plan Mode|Claude-Code-Context-7]]
+- [[（八）MCP 集成|Claude-Code-Context-8]]
+- [[（九）Agent 子代理|Claude-Code-Context-9]]
+
+**其他 Agent**
+
 - [[Codex 工作机制|Codex-Working-Mechanism]]
 - [[Gemini 工作机制|Gemini-Working-Mechanism]]
 - [[Antigravity 工作机制|Antigravity-Working-Mechanism]]
 - [[当前支持 Agent 横向对比|Agent-Comparison]]
-- [[如何阅读一份 Trace|Reading-Traces]]
+
+**开发**
+
 - [[新增 Agent 支持方法论|Adding-New-Agent]]
 - [[使用 Q&A|FAQ]]
 - [[案例笔记|Case-Studies]]
