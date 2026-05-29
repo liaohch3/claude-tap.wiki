@@ -114,7 +114,7 @@ Claude Code 启动时扫描以下路径，合并形成当前会话的可用 skil
 
 每一轮 API 请求，Claude Code 客户端都会在 messages 的**首条 user 消息**头部插入一个 `<system-reminder>` text block，列出所有可用 skill 的名称和描述：
 
-![Skill 列表注入 — user 首条 content block](assets/claude-code-context/claude-code-skill-list-injection.png)
+![Skill 列表注入 — user 首条 content block](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-skill-list-injection.png)
 
 ```json
 {

@@ -60,7 +60,7 @@ Claude Code 通过 `context-management-2025-06-27` beta feature 实现自动压�
 
 Summary 生成阶段与正常 agent loop **形态不同**：
 
-![Turn 117 Compaction 请求概览](assets/claude-code-context/compaction-turn117-overview.png)
+![Turn 117 Compaction 请求概览](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/compaction-turn117-overview.png)
 
 | 特征 | 正常 loop（Turn 116） | Compaction（Turn 117–118） |
 |------|----------------------|---------------------------|
@@ -92,11 +92,11 @@ This summary should be thorough in capturing technical details, code patterns, a
 
 Turn 117 的截断响应（写到 "8. Current Work" 中途戛然而止）：
 
-![Turn 117 截断的 Summary](assets/claude-code-context/compaction-turn117-truncated.png)
+![Turn 117 截断的 Summary](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/compaction-turn117-truncated.png)
 
 Turn 118 成功生成的完整 `<analysis>` + `<summary>`：
 
-![Turn 118 完整 Compaction 输出](assets/claude-code-context/compaction-turn118-analysis.png)
+![Turn 118 完整 Compaction 输出](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/compaction-turn118-analysis.png)
 
 Turn 118 在 Turn 117 结束后**立即**发起（间隔 <1s），同一 211 条 messages、同一 compaction 指令——推断为 **Turn 117 流异常中断后的自动重试**，而非刻意两轮生成。
 
@@ -151,7 +151,7 @@ Turn 122 只有 **1 条 user message**，`content` 为 **10 个 text block**（b
 
 ### Summary 块结构
 
-![Turn 122 压缩后的 Summary 正文](assets/claude-code-context/compaction-turn122-summary.png)
+![Turn 122 压缩后的 Summary 正文](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/compaction-turn122-summary.png)
 
 Summary 以固定模板组织（英文），本次 trace 包含 **9 个章节**（由 compaction 指令明确指定）：
 
@@ -204,7 +204,7 @@ Use Read tool if you need to access it.
 
 Turn 118（Summary 成功）与 Turn 122（messages 落地）之间，有 3 次 **`POST /v1/messages/count_tokens?beta=true`**（Turn 119–121）：
 
-![count_tokens 并发突发](assets/claude-code-context/compaction-count-tokens-burst.png)
+![count_tokens 并发突发](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/compaction-count-tokens-burst.png)
 
 | Turn | 路径 | tools | 计 token 对象 | 返回 input_tokens |
 |------|------|-------|---------------|-------------------|
@@ -295,7 +295,7 @@ Beta feature：`context-management-2025-06-27`（每条主循环请求的 `anthr
 
 本 trace **共 2 次** compaction，第二次发生在第一次落地后约 **38 小时**（Turn 122 = 05-25 11:39 UTC → Turn 219 = 05-27 01:42 UTC），模式高度一致：
 
-![Turn 215 第二次压缩](assets/claude-code-context/compaction-turn215-second.png)
+![Turn 215 第二次压缩](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/compaction-turn215-second.png)
 
 | 阶段 | Turn | messages | 说明 |
 |------|------|----------|------|

@@ -38,7 +38,7 @@
 
 ## 2. 启动：Opus 上的 Agent tool_use
 
-![Agent 启动 — Turn 2 Opus 响应含 Agent tool_use](assets/claude-code-context/claude-code-agent-launch.png)
+![Agent 启动 — Turn 2 Opus 响应含 Agent tool_use](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-agent-launch.png)
 
 ### 2.1 Explore 子代理（`trace_200510` Turn 2）
 
@@ -96,8 +96,8 @@
 
 ## 4. 折叠回主 loop：Turn 16 的断崖
 
-![Turn 15 — Sonnet 子 loop 最后一轮，25 messages，17 tools](assets/claude-code-context/claude-code-agent-fold-turn15.png)
-![Turn 16 — Opus 主 loop 恢复，3 messages，26 tools](assets/claude-code-context/claude-code-agent-fold-turn16.png)
+![Turn 15 — Sonnet 子 loop 最后一轮，25 messages，17 tools](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-agent-fold-turn15.png)
+![Turn 16 — Opus 主 loop 恢复，3 messages，26 tools](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-agent-fold-turn16.png)
 
 | Turn | 模型 | messages | 说明 |
 |------|------|----------|------|
@@ -116,8 +116,8 @@ Turn 16 的 user 消息含 **Agent 的 tool_result**（约 **10,029 字符**）�
 
 ## 5. 双 Agent 并行调度（`session-2a7e379a` Turn 12–29）
 
-![双 Agent 并行 — T12 Opus 启动后 Sonnet 交错](assets/claude-code-context/claude-code-dual-agent-left.png)
-![双 Agent 并行 — T20–T27 继续交错直到结束](assets/claude-code-context/claude-code-dual-agent-right.png)
+![双 Agent 并行 — T12 Opus 启动后 Sonnet 交错](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-dual-agent-left.png)
+![双 Agent 并行 — T20–T27 继续交错直到结束](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-dual-agent-right.png)
 
 ### 5.1 启动
 

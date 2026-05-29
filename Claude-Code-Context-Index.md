@@ -45,7 +45,7 @@
 
 claude-tap Dashboard 中的真实会话列表（按时间倒序；**Traces** = API 往返次数，**Tokens** = 累计 token）：
 
-![claude-tap Dashboard 会话列表](assets/claude-code-context/claude-code-context-session-dashboard.png)
+![claude-tap Dashboard 会话列表](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-context-session-dashboard.png)
 
 下表补充 **会话标识**（在 Dashboard 点进详情或 export 时用）及 **系列篇目引用**（截图中无此列）：
 

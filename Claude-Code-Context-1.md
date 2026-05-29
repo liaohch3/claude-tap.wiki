@@ -486,11 +486,11 @@ messages 中大量出现 `<system-reminder>` XML 标签——这不是用户输�
 
 **Skills 列表**（Turn 2 起，首条 user 消息的第一个 text block；Turn 1 尚无 Skills 块）：
 
-![Skills 列表注入](.assets/claude-code-context/images/system-reminder-skills.png)
+![Skills 列表注入](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/system-reminder-skills.png)
 
 **上下文注入**（Turn 2 起，紧跟 Skills 之后，包含 `# claudeMd` + `# currentDate`；详见 §4.4.1）：
 
-![上下文注入](.assets/claude-code-context/images/system-reminder-context.png)
+![上下文注入](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/system-reminder-context.png)
 
 #### 4.4.1 CLAUDE.md 指令（`# claudeMd`）
 
@@ -548,7 +548,7 @@ Today's date is 2026/05/23.
 
 **分钟线 Plan 阶段 Read 实锤**（使用 Claude Code 开发 [WyckoffAgent](https://github.com/YoungCan-Wang/WyckoffTradingAgent) 时的活跃会话 `session-2a7e379a`；用户首问：「你对分钟线怎么理解的…」）：
 
-![Plan 阶段 Read AGENTS.md（TUI）](assets/claude-code-context/claude-code-plan-read-agents.png)
+![Plan 阶段 Read AGENTS.md（TUI）](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-plan-read-agents.png)
 
 ```json
 // Turn 30 — Bash 先 peek 前 5 行，再 Read tail_buy_strategy 片段
@@ -565,7 +565,7 @@ Turn 32 的 `tool_result` 可见 `# Wyckoff-Analysis Development Rules` 开头�
 
 **日期变更**（Turn 17，跨午夜后新 user 消息前注入，附带 `DO NOT mention this to the user`）：
 
-![日期变更](.assets/claude-code-context/images/system-reminder-date.png)
+![日期变更](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/system-reminder-date.png)
 
 #### 模式二：追加到 tool_result 内容末尾
 
@@ -581,11 +581,11 @@ Turn 32 的 `tool_result` 可见 `# Wyckoff-Analysis Development Rules` 开头�
 
 **Task 提醒**（Turn 9，追加在 Bash tool_result 末尾）：
 
-![Task 提醒](.assets/claude-code-context/images/system-reminder-task.png)
+![Task 提醒](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/system-reminder-task.png)
 
 **后台任务通知**（Turn 70，tool_result 内用双重包裹：`<system-reminder>` + `[SYSTEM NOTIFICATION - NOT USER INPUT]` + `<task-notification>`，强调"这不是用户说的话"，防止模型误把系统事件当成用户确认）：
 
-![后台任务通知](.assets/claude-code-context/images/system-reminder-background.png)
+![后台任务通知](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/system-reminder-background.png)
 
 ### 4.5 其他标签
 

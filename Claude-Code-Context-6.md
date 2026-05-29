@@ -59,7 +59,7 @@ to the current work. This is just a gentle reminder — not a requirement.
 
 一次响应可并行多个 TaskCreate（5 个 tool_use）：
 
-![Turn 35 批量 TaskCreate](assets/claude-code-context/claude-code-taskcreate-batch.png)
+![Turn 35 批量 TaskCreate](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-taskcreate-batch.png)
 
 ```json
 {
@@ -114,7 +114,7 @@ TaskCreate (pending)
 
 ## 4. task-notification：后台完成通知
 
-![TaskOutput 工具描述中的 task-notification 说明](assets/claude-code-context/claude-code-task-notification.png)
+![TaskOutput 工具描述中的 task-notification 说明](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-task-notification.png)
 
 ### 4.1 触发场景
 

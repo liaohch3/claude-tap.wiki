@@ -35,7 +35,7 @@ MCP 连接后，`tools` 数组从 **26 → 43**（+17），新增工具以 **`mc
 - 2 个 MCP 通用工具：`ListMcpResourcesTool`、`ReadMcpResourceTool`
 - 15 个 `mcp__wyckoff__*` 业务工具
 
-![claude-tap 中可见 MCP 工具列表](assets/claude-code-context/claude-code-mcp-tools-panel.png)
+![claude-tap 中可见 MCP 工具列表](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-mcp-tools-panel.png)
 
 ---
 
@@ -66,9 +66,9 @@ MCP 连接后，`tools` 数组从 **26 → 43**（+17），新增工具以 **`mc
 
 ## 3. MCP tool_use / tool_result 往返
 
-![MCP tool_use 调用 + tool_result 完整往返](assets/claude-code-context/claude-code-mcp-tool-result.png)
+![MCP tool_use 调用 + tool_result 完整往返](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-mcp-tool-result.png)
 
-![Turn 4 Response — mcp__wyckoff__portfolio 调用](assets/claude-code-context/claude-code-mcp-tool-use.png)
+![Turn 4 Response — mcp__wyckoff__portfolio 调用](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-mcp-tool-use.png)
 
 ### 3.1 调用（Turn 4，Opus）
 

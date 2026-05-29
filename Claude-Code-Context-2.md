@@ -31,7 +31,7 @@ Claude Code 的核心运行机制可以用一句话概括：**客户端是一个
 
 ### 循环结构与伪代码
 
-![Agent Loop 时序图](assets/claude-code-context/claude-code-agent-loop.png)
+![Agent Loop 时序图](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-agent-loop.png)
 
 ```typescript
 // QueryEngine.ts（基于源码文件结构 + trace 行为推断）
@@ -325,7 +325,7 @@ thinking → text                    （纯回复，end_turn）
 
 #### A. Preflight：会话标题（Turn 1）
 
-![Turn 列表 - Sonnet vs Opus](assets/claude-code-context/claude-code-turn-list.png)
+![Turn 列表 - Sonnet vs Opus](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-turn-list.png)
 
 进入主循环前，客户端用 **Sonnet** 生成侧边栏会话标题：
 

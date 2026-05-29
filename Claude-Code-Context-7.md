@@ -26,7 +26,7 @@ Plan Mode = 先 **EnterPlanMode**，在 `~/.claude/plans/*.md` 写计划，可�
 
 ### 1.1 进入（`session-2a7e379a` Turn 11）
 
-![EnterPlanMode — Turn 11 工具定义与后续 Agent 子循环](assets/claude-code-context/claude-code-enter-plan-mode.png)
+![EnterPlanMode — Turn 11 工具定义与后续 Agent 子循环](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-enter-plan-mode.png)
 
 ```json
 {
@@ -76,7 +76,7 @@ Wyckoff 项目把 **`AGENTS.md` 标为 canonical quality spec**，但 [（一）
 
 Claude Code TUI 在 Plan 阶段可见模型并行 Read 业务代码与规范文件（与 trace Turn 30–31 一致）：
 
-![Plan 阶段 Read tail_buy_strategy、CLAUDE.md、AGENTS.md](assets/claude-code-context/claude-code-plan-read-agents.png)
+![Plan 阶段 Read tail_buy_strategy、CLAUDE.md、AGENTS.md](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-plan-read-agents.png)
 
 Plan 收尾写计划文件前，主 loop Opus 会 **主动 Read**：
 

@@ -46,7 +46,7 @@ Claude Code 的工作机制可以先压成五句话：
 
 把这份 trace 放进 `claude-tap` viewer，第一眼看到的就是这种“案卷感”：左侧是一轮轮 API，右侧是 System、Messages、Response 和 Token Usage。它不是聊天截图，而是 Claude Code 每次真正发给模型的工作现场。
 
-![claude-tap viewer 总览：左侧是 turn 列表，右侧是 System Prompt、Messages、Response 和 Token Usage](assets/claude-code-context/01-viewer-overview.png)
+![claude-tap viewer 总览：左侧是 turn 列表，右侧是 System Prompt、Messages、Response 和 Token Usage](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/01-viewer-overview.png)
 
 ## 一轮请求长什么样
 
@@ -71,14 +71,14 @@ Claude Code 的工作机制可以先压成五句话：
 
 | 证据 | 用来观察什么 |
 | --- | --- |
-| [`jsonl-line-turn3-skeleton.json`](assets/claude-code-context/jsonl-line-turn3-skeleton.json) | 一条 API record 的外层结构 |
-| [`messages-turn3-chain.json`](assets/claude-code-context/messages-turn3-chain.json) | `user -> assistant tool_use -> user tool_result` 怎么串起来 |
-| [`excerpt-B-turn5.json`](assets/claude-code-context/excerpt-B-turn5.json) | 一个以 `end_turn` 收尾的回合 |
-| [`excerpt-C-turn1.json`](assets/claude-code-context/excerpt-C-turn1.json) | `/resume` 后第一轮也可能带大量历史 messages |
+| [`jsonl-line-turn3-skeleton.json`](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/jsonl-line-turn3-skeleton.json) | 一条 API record 的外层结构 |
+| [`messages-turn3-chain.json`](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/messages-turn3-chain.json) | `user -> assistant tool_use -> user tool_result` 怎么串起来 |
+| [`excerpt-B-turn5.json`](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/excerpt-B-turn5.json) | 一个以 `end_turn` 收尾的回合 |
+| [`excerpt-C-turn1.json`](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/excerpt-C-turn1.json) | `/resume` 后第一轮也可能带大量历史 messages |
 
 在 viewer 里展开 Turn 3，会更直观：上面是固定的 System Prompt，中间是按时间排列的 Messages，下面是模型返回的 `tool_use`。这张图就是“Claude Code 一轮请求”的剖面图。
 
-![Turn 3：System Prompt、Messages 和 tool_use 同屏展开](assets/claude-code-context/02-viewer-turn3-tool-use.png)
+![Turn 3：System Prompt、Messages 和 tool_use 同屏展开](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/02-viewer-turn3-tool-use.png)
 
 这里有三个层次最值得看。
 
@@ -179,7 +179,7 @@ Claude Code 的多轮不是“只保留摘要”。至少在这份样本里，�
 
 下面这张 Turn 5 截图很典型：顶栏里能同时看到 Input、Cache Read、Cache Create。它把“上下文很长，但新增输入很少”这件事可视化了。
 
-![Turn 5：Token Usage 显示 Input、Cache Read、Cache Create 和 Output](assets/claude-code-context/03-viewer-turn5-end-turn.png)
+![Turn 5：Token Usage 显示 Input、Cache Read、Cache Create 和 Output](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/03-viewer-turn5-end-turn.png)
 
 ## stop_reason：谁来决定下一步
 
@@ -238,13 +238,13 @@ Claude Code 的多轮不是“只保留摘要”。至少在这份样本里，�
 
 | 文件 | 内容 |
 | --- | --- |
-| [`jsonl-line-turn3-skeleton.json`](assets/claude-code-context/jsonl-line-turn3-skeleton.json) | 一行 jsonl 的骨架和 Turn 3 response |
-| [`messages-turn3-chain.json`](assets/claude-code-context/messages-turn3-chain.json) | Turn 3 的 messages 链路 |
-| [`excerpt-B-turn3.json`](assets/claude-code-context/excerpt-B-turn3.json) | Turn 3 的局部请求和响应 |
-| [`excerpt-B-turn5.json`](assets/claude-code-context/excerpt-B-turn5.json) | Turn 5：`end_turn` 和 cache usage |
-| [`excerpt-C-turn1.json`](assets/claude-code-context/excerpt-C-turn1.json) | resume 后 Turn 1：大量历史 messages |
-| [`excerpt-C-turn7.json`](assets/claude-code-context/excerpt-C-turn7.json) | resume 后后续回合 |
-| [`log-dns-gap.txt`](assets/claude-code-context/log-dns-gap.txt) | turn 缺号时如何从 log 看 upstream 失败 |
-| [`01-viewer-overview.png`](assets/claude-code-context/01-viewer-overview.png) | viewer 总览 |
-| [`02-viewer-turn3-tool-use.png`](assets/claude-code-context/02-viewer-turn3-tool-use.png) | Turn 3 system 和 messages |
-| [`03-viewer-turn5-end-turn.png`](assets/claude-code-context/03-viewer-turn5-end-turn.png) | Turn 5 token 和 cache |
+| [`jsonl-line-turn3-skeleton.json`](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/jsonl-line-turn3-skeleton.json) | 一行 jsonl 的骨架和 Turn 3 response |
+| [`messages-turn3-chain.json`](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/messages-turn3-chain.json) | Turn 3 的 messages 链路 |
+| [`excerpt-B-turn3.json`](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/excerpt-B-turn3.json) | Turn 3 的局部请求和响应 |
+| [`excerpt-B-turn5.json`](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/excerpt-B-turn5.json) | Turn 5：`end_turn` 和 cache usage |
+| [`excerpt-C-turn1.json`](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/excerpt-C-turn1.json) | resume 后 Turn 1：大量历史 messages |
+| [`excerpt-C-turn7.json`](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/excerpt-C-turn7.json) | resume 后后续回合 |
+| [`log-dns-gap.txt`](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/log-dns-gap.txt) | turn 缺号时如何从 log 看 upstream 失败 |
+| [`01-viewer-overview.png`](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/01-viewer-overview.png) | viewer 总览 |
+| [`02-viewer-turn3-tool-use.png`](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/02-viewer-turn3-tool-use.png) | Turn 3 system 和 messages |
+| [`03-viewer-turn5-end-turn.png`](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/03-viewer-turn5-end-turn.png) | Turn 5 token 和 cache |

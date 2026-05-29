@@ -214,7 +214,7 @@ system-reminder block 结构：
 
 写 wiki 系列（刚改完 [（二）§4](Claude-Code-Context-2) Sonnet 调度数据）时，用户顺手记一条 **Wyckoff 侧**的低优先级改进——当前 cwd 是 `claude-tap`，memory 因此落在 **claude-tap 项目目录**，而非 Wyckoff 仓库：
 
-![低优先级备注触发 project memory 保存](assets/claude-code-context/claude-code-memory-save.png)
+![低优先级备注触发 project memory 保存](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-memory-save.png)
 
 TUI 底部 **`Recalled 1 memory, wrote 2 memories`** 是客户端汇总行（ctrl+o 可展开），**不会**作为字面字符串出现在 API `messages` 里；对应的后端操作仍是标准 `Write`。
 
