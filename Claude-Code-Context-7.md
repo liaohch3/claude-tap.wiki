@@ -62,7 +62,7 @@ Plan Mode = 先 **EnterPlanMode**，在 `~/.claude/plans/*.md` 写计划，可�
 }
 ```
 
-Turn 33 同轮 **Opus**、`tools=26` 恢复；Turn 35 即开始 TaskCreate 批量任务（见 [（六）](Claude-Code-Context-6)）。
+Turn 33 同轮 **Opus**、`tools=26` 恢复；Turn 35 即开始 TaskCreate 批量任务（见 [（六）§3](Claude-Code-Context-6#3-taskcreate--taskupdate-运行时形态)；终端 checklist UI 见 [（六）§3.2](Claude-Code-Context-6#32-状态流转session-2a7e379a-turn-3699)）。
 
 ### 1.4 Plan 阶段的特殊请求（Turn 17 / 19 / 23）
 

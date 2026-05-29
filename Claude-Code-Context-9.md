@@ -88,6 +88,10 @@
 
 子 loop 内正常 Read/Bash/Grep，`stop_reason=tool_use` 直到 Turn 15 `end_turn`。
 
+终端侧，子代理运行时会显示 **Ruminating** 状态，并标注 `tool_use_id`、`subagent_type` 与 `description`（与 trace 里 Agent tool_use 的 input 字段一一对应）。样例来自 `session-2a7e379a` Plan 阶段的 Explore 子代理：
+
+![子代理运行中 — TUI 显示 Ruminating、subagent_type 与 description](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-agent-subagent-tui.png)
+
 `trace_153613` Turn 237–250 为同类模式但 **`tools=4`**（更窄的子 agent 工具集）。
 
 详见 [（二）§4.C](Claude-Code-Context-2#多模型调度不止-turn-1-的-sonnet)。

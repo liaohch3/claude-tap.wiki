@@ -91,6 +91,10 @@ TaskCreate (pending)
   → TaskUpdate { "taskId": "1", "status": "completed" }
 ```
 
+终端 checklist 把三种状态映射为 `□` pending、`■` in_progress（顶行加粗 + 耗时/token）、`✓` completed（删除线）。顶行文案对应 TaskUpdate 的 `activeForm` 或当前进行中任务的 subject：
+
+![Task 执行中 — TUI checklist 显示 pending / in_progress / completed](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-task-checklist-tui.png)
+
 `trace_222031` Turn 103–195 对 11 个 task 重复类似流程（含 ruff 修复、TrendPB bug、Streamlit 标签等）。
 
 ### 3.3 TaskOutput（`trace_222031` Turn 9）
