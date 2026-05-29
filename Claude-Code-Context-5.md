@@ -109,7 +109,55 @@ System Prompt 中定义了 4 种 memory 类型，每种有明确的触发条件�
 | `project` | 项目动态（谁在做什么、截止日期） | 了解到项目上下文 | 事实 + Why + How to apply |
 | `reference` | 外部系统的指针 | 了解到外部资源位置 | 资源描述 + 何时查看 |
 
-System Prompt 中对每种类型都给出了**触发示例**：
+### 各类型详细规则
+
+**user（用户画像）**
+
+| 字段 | 内容 |
+|------|------|
+| 触发 | 了解到用户的角色、目标、职责、知识背景 |
+| 用途 | 让未来对话针对用户经验水平调整（高级工程师 vs 初学者） |
+| body 格式 | 事实描述（无固定结构） |
+
+**feedback（行为纠正与确认）**
+
+| 字段 | 内容 |
+|------|------|
+| 触发 | 用户纠正（"不要这样做"）**或确认**（"对，就这样"、接受非常规选择） |
+| 用途 | 避免重复犯错，同时保留已验证的成功路径 |
+| body 格式 | 规则 → `**Why:**`（原因）→ `**How to apply:**`（适用场景） |
+
+关键设计：**同时记录失败和成功**。System prompt 原文："Record from failure AND success: if you only save corrections, you will avoid past mistakes but drift away from approaches the user has already validated, and may grow overly cautious."
+
+**project（项目动态）**
+
+| 字段 | 内容 |
+|------|------|
+| 触发 | 了解到谁在做什么、为什么做、截止日期 |
+| 用途 | 理解请求背后的约束和动机 |
+| body 格式 | 事实/决定 → `**Why:**` → `**How to apply:**` |
+
+关键规则：**相对日期必须转为绝对日期**。System prompt 原文："Always convert relative dates in user messages to absolute dates when saving (e.g., 'Thursday' → '2026-03-05'), so the memory remains interpretable after time passes."
+
+**reference（外部指针）**
+
+| 字段 | 内容 |
+|------|------|
+| 触发 | 了解到外部系统中资源的位置和用途 |
+| 用途 | 用户引用外部系统时知道去哪找信息 |
+| body 格式 | 资源描述 + 何时查看 |
+
+### 跨记忆链接机制
+
+Memory body 中可以用 `[[name]]` 引用其他 memory 的 slug：
+
+```markdown
+策略代码不能公开；API 方式隔离了实现。详见 [[feedback_strategy_principles]]。
+```
+
+System prompt 原文："Link related memories with `[[their-name]]`… a `[[name]]` that doesn't match an existing memory yet is fine; it marks something worth writing later, not an error."
+
+### 触发示例（System Prompt 原文）
 
 ```
 user: I've been writing Go for ten years but this is my first time touching the React side
@@ -117,6 +165,12 @@ assistant: [saves user memory: deep Go expertise, new to React — frame fronten
 
 user: don't mock the database in these tests — we got burned last quarter
 assistant: [saves feedback memory: integration tests must hit real DB. Why: mock/prod divergence]
+
+user: yeah the single bundled PR was the right call here
+assistant: [saves feedback memory: for refactors, user prefers one bundled PR. Confirmed approach — not a correction]
+
+user: we're freezing all non-critical merges after Thursday — mobile team cutting release
+assistant: [saves project memory: merge freeze begins 2026-03-05. Flag non-critical PRs after that date]
 ```
 
 ### 禁止存储的内容
@@ -126,6 +180,17 @@ assistant: [saves feedback memory: integration tests must hit real DB. Why: mock
 - 调试方案（修复已在代码中）
 - CLAUDE.md 中已记录的内容
 - 临时任务状态（用 TaskCreate，不用 memory）
+
+即使用户明确说"记住这个"，如果内容属于上述类别，模型应该追问"这里面什么是真正意外的？"——只保留非显而易见的部分。
+
+### 验证规则（推荐前先确认）
+
+Memory 可能已过时。System prompt 要求模型在基于 memory 给建议前：
+
+- 如果 memory 提到文件路径 → 先确认文件存在
+- 如果 memory 提到函数/flag → 先 grep 确认
+- "The memory says X exists" ≠ "X exists now"
+- 总结 repo 状态的 memory 是时间冻结的快照 → 优先用 `git log` 查当前状态
 
 ---
 

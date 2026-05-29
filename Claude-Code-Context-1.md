@@ -86,9 +86,95 @@ You are Claude Code, Anthropic's official CLI for Claude.
 | `# Tone and style` | 语气简洁、不用 emoji、引用代码带行号 |
 | `# Text output` | 对用户可见的输出规范：不自言自语、开头说要做什么 |
 | `# Session-specific guidance` | Agent 分发、Skill 调用规则 |
-| `# auto memory` | 持久化记忆系统的读写规则 |
+| `# auto memory` | 持久化记忆系统的读写规则（详见 [（五）](Claude-Code-Context-5)） |
 | `# Environment` | 当前环境信息：OS、shell、git 状态、model ID |
-| `# Context management` | 上下文压缩说明 |
+| `# Context management` | 上下文压缩说明（详见 [（三）](Claude-Code-Context-3)） |
+
+以下展开各章节的核心规则（从 system prompt 原文提取）：
+
+### 2.1 `# Doing tasks` — 任务执行原则
+
+| 规则 | 原文要点 |
+|------|----------|
+| 不过度设计 | "Don't add features, refactor, or introduce abstractions beyond what the task requires" |
+| 不加防御代码 | "Don't add error handling for scenarios that can't happen. Only validate at system boundaries" |
+| 不写注释 | "Default to writing no comments. Only add one when the WHY is non-obvious" |
+| 不写文档 | "NEVER create documentation files unless explicitly requested" |
+| UI 必须实测 | "For UI changes, start the dev server and use the feature in a browser before reporting complete" |
+| 探索性问题 | "Respond in 2-3 sentences with a recommendation… Don't implement until the user agrees" |
+
+### 2.2 `# Executing actions with care` — 风险确认机制
+
+模型被要求在执行「难以逆转」或「影响共享状态」的操作前主动确认。System Prompt 将危险操作分为四类：
+
+| 类别 | 示例 |
+|------|------|
+| **破坏性操作** | 删除文件/分支、drop table、kill process、rm -rf、覆盖未提交改动 |
+| **难逆转操作** | force push、git reset --hard、amend 已发布 commit、降级依赖 |
+| **他人可见操作** | push 代码、创建/关闭 PR/Issue、发送消息（Slack/email/GitHub）、修改共享基础设施 |
+| **上传到第三方** | 内容发布到 pastebin/gist/渲染器（可能被缓存或索引） |
+
+核心原则：**"measure twice, cut once"** —— 遇到障碍不用破坏性操作绕过（如 `--no-verify`），遇到未知文件先调查再处理，merge conflict 优先 resolve 而非 discard。
+
+### 2.3 `# Using your tools` — 工具使用偏好
+
+```
+优先级：Read > cat/head/tail | Edit > sed/awk | Write > echo/cat<<EOF
+```
+
+- 独立调用可并行（同一轮多个 tool_use）
+- 有依赖关系的必须串行（等前一个 tool_result 再发下一个）
+- 使用 TaskCreate 规划工作、完成后立即标记 completed
+
+### 2.4 `# Tone and style` + `# Text output` — 输出规范
+
+| 规则 | 效果 |
+|------|------|
+| 不用 emoji（除非用户要求） | 保持工程风格 |
+| 引用代码格式 `file_path:line_number` | 方便 IDE 跳转 |
+| 首次 tool call 前一句话说明意图 | 用户知道模型在干什么 |
+| 关键节点给短更新 | "Brief is good — silent is not" |
+| 回合结束给 1-2 句 summary | 说明改了什么、下一步什么 |
+| 不自言自语 | "Don't narrate your internal deliberation" |
+
+### 2.5 `# Environment` — 动态环境段
+
+每次会话开始时客户端注入当前环境信息（非静态文本）：
+
+```
+- Primary working directory: /Users/youngcan/claude-tap
+- Is a git repository: true
+- Platform: darwin
+- Shell: zsh
+- OS Version: Darwin 25.5.0
+- Model: aws.claude-opus-4.6
+- Assistant knowledge cutoff: January 2025
+- Current Claude model family: Claude 4.X
+```
+
+模型通过这段知道自己在哪个仓库、用什么 shell、当前模型版本——这决定了它选择哪些命令语法和路径格式。
+
+### 2.6 Git 协议（嵌入 Bash tool description）
+
+Git commit 和 PR 创建的完整协议**不在 system prompt 主体**，而是写在 Bash 工具的 `description` 字段里（~3,500 chars）。模型只有决定调用 Bash 时才会"读到"这些规则。
+
+**Commit 流程**（4 步）：
+
+| 步骤 | 并行/串行 | 操作 |
+|------|-----------|------|
+| 1 | 并行 | `git status` + `git diff` + `git log`（了解当前状态和 commit 风格） |
+| 2 | 串行 | 分析变更、草拟 commit message |
+| 3 | 并行 | `git add <files>` + `git commit`（message 末尾加 `Co-Authored-By: Claude Opus 4`） |
+| 4 | 条件 | 若 pre-commit hook 失败 → 修复后**新建 commit**（绝不 amend） |
+
+**安全红线**：
+- NEVER amend（除非用户明确要求）
+- NEVER `--no-verify` / `--no-gpg-sign`
+- NEVER force push to main/master
+- NEVER `git add -A`（避免提交 .env 等敏感文件）
+- NEVER commit unless explicitly asked
+
+**PR 创建流程**：`git status` + `git diff base...HEAD` → 分析所有 commit → `gh pr create --title --body`（body 含 Summary + Test plan + Co-Authored-By）
 
 ---
 

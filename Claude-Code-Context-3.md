@@ -347,7 +347,25 @@ Compaction 专用 API turn 全 trace 仅 **3 次**：117（流中断）、118（
 
 ---
 
-## 8. 可观测事实 vs 推断
+## 8. System Prompt 中的压缩声明
+
+除了客户端实际执行压缩外，System Prompt `# Context management` 段还**预先告知模型**它的对话可能被压缩：
+
+> "When the conversation grows long, some or all of the current context is summarized; the summary, along with any remaining unsummarized context, is provided in the next context window so work can continue — you don't need to wrap up early or hand off mid-task."
+
+这段声明的作用：
+
+| 目的 | 机制 |
+|------|------|
+| 防止模型在上下文变长时主动"收尾" | 明确告知压缩后工作可以继续 |
+| 解释为什么消息历史可能突然变短 | 模型不会因 messages 骤降而困惑 |
+| 暗示模型无需为上下文长度焦虑 | 客户端会自动管理 |
+
+与 §1–7 观察到的实际压缩行为对照：模型看到的 Summary 块（§2）正是这段声明中所说的 "summary… provided in the next context window"。
+
+---
+
+## 9. 可观测事实 vs 推断
 
 | 结论 | 来源 | 可信度 |
 |------|------|--------|
