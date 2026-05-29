@@ -205,10 +205,11 @@ You are Claude Code, Anthropic's official CLI for Claude.
 
 可选的 agent 类型：
 - `claude`：通用 catch-all
-- `claude-code-guide`：回答 Claude Code 使用问题
+- `claude-code-guide`：回答 Claude Code / Agent SDK / API 使用问题
 - `Explore`：只读搜索，快速定位代码
-- `general-purpose`：研究复杂问题
-- `Plan`：设计实现方案
+- `general-purpose`：研究复杂问题、执行多步任务
+- `Plan`：设计实现方案（不可 Edit/Write）
+- `statusline-setup`：配置用户 status line 设置（仅 Read + Edit）
 
 关键规则：
 - 子 Agent 无法看到当前对话历史，prompt 必须自包含
