@@ -1,319 +1,204 @@
-# 观察机制详解：如何拦截 Agent 流量
+# 观察机制详解：如何拦截与解密 Agent 流量
 
-这一页从实现层面解释 `claude-tap` 是如何拦截、记录和还原所有 coding agent 的 API 流量的。如果你只想知道"trace 里能看到什么"，请看 [[如何阅读一份 Trace|Reading-Traces]]；这里讲的是"这些东西是怎么拿到的"。
+在深入可观测性之前，我们先要解决一个核心问题：**`claude-tap` 是如何神不知鬼不觉地拦截、读取并还原各种 Coding Agent 所有的流式 API 流量的？**
 
-## 统一设计：一套 ClientConfig 覆盖所有 Agent
-
-`claude-tap` 对所有 client 使用**同一套主流程**。每个 client 主要是一组配置参数（[`ClientConfig`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/cli.py#L57)），再配合少量兼容 hook 处理 Codex path strip、Hermes gateway rewrite、Cursor transcript import 等差异。核心代理机制只有两种：
-
-| 模式 | 原理 | 适用场景 |
-| --- | --- | --- |
-| **Reverse proxy** | 改写 base URL env → 本地 HTTP server → 转发到真实上游 | 单一 provider、有可靠 base URL env |
-| **Forward proxy** | 注入 `HTTPS_PROXY` + 本地 CA → CONNECT/TLS 终结 → 解密记录 | 多 provider、多 endpoint、无 base URL override |
-
-所有 client 的启动流程都是：
-
-```
-探测 target → 选择 proxy 模式 → 启动代理 → 注入环境变量 → 启动子进程 → 拦截并记录流量
-```
-
-差异只体现在 ClientConfig 的参数值上。
-
-### 默认代理模式如何按 Agent 区分
-
-`--tap-proxy-mode` 不传时，`claude-tap` 会使用每个 `ClientConfig` 里的 `default_proxy_mode`。选择规则不是看品牌名，而是看这个 agent 的网络形态：能稳定改写单一 base URL 的用 reverse；多 provider、多 endpoint 或没有可靠 base URL override 的用 forward。
-
-| 默认模式 | Agents | 选择原因 |
-| --- | --- | --- |
-| **Reverse proxy** | `claude`, `codex`, `kimi` | 单一 provider，并且分别有可靠的 `ANTHROPIC_BASE_URL`、`OPENAI_BASE_URL`、`KIMI_BASE_URL` |
-| **Forward proxy** | `gemini`, `opencode`, `pi`, `hermes`, `cursor`, `qoder` | 多 provider、多 endpoint，或者客户端没有可靠的单一 base URL override |
-
-用户可以用 `--tap-proxy-mode reverse` 或 `--tap-proxy-mode forward` 显式覆盖默认值。
-
-**容易混淆的一点：Codex 默认仍是 reverse proxy。** Codex OAuth 模式下 target 会自动切到 `https://chatgpt.com/backend-api/codex`，并且可能使用 WebSocket transport；但 WebSocket 是传输方式，不是代理模式。此时 `claude-tap` 仍然通过 `OPENAI_BASE_URL=http://127.0.0.1:<port>/v1` 把 Codex 引到本地 reverse proxy，再由本地代理转发到 ChatGPT Codex backend。
+为了让你能在面试或技术分享中讲得生动又专业，本文将用最接地气的**“快递邮寄与安检”**比喻，配合专业的流程图和代码路径，全面拆解 `claude-tap` 的底层代理设计。
 
 ---
 
-## 两种代理模式的工作原理
-
-### Reverse Proxy（反向代理）
-
-```
-┌──────────┐         ┌──────────────────┐         ┌─────────────────┐
-│  Agent   │  ──→    │  claude-tap       │  ──→    │  真实 API 上游   │
-│  进程    │  ←──    │  127.0.0.1:N      │  ←──    │                 │
-└──────────┘         └──────────────────┘         └─────────────────┘
-      ▲
-      │ 环境变量被改写
-      │ 如 ANTHROPIC_BASE_URL=http://127.0.0.1:N
-```
-
-**工作步骤：**
-
-1. 启动本地 HTTP server（aiohttp）
-2. 把 `base_url_env` 改写为本地地址（如 `http://127.0.0.1:9123`）
-3. Agent 进程以为自己在和真实 API 通信，实际请求发到了本地
-4. 本地代理记录后转发到真实上游，响应原路返回
-
-**优点：** 简单、无 TLS 开销、路径映射清晰。
-**局限：** 只能劫持通过这个 env var 发出的流量。
-
-### Forward Proxy（正向代理）
-
-```
-┌──────────┐         ┌──────────────────┐         ┌─────────────────┐
-│  Agent   │  ──→    │  claude-tap       │  ──→    │  任意 HTTPS 上游 │
-│  进程    │  ←──    │  HTTPS_PROXY      │  ←──    │                 │
-└──────────┘         └──────────────────┘         └─────────────────┘
-      ▲                      │
-      │ HTTPS_PROXY=...      │ 本地 CA 证书
-      │ SSL_CERT_FILE=...    │ TLS 终结 + 重建
-```
-
-**工作步骤：**
-
-1. 生成本地 CA 证书（[`certs.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/certs.py)）
-2. 注入环境变量：`HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`、`NODE_EXTRA_CA_CERTS`、`SSL_CERT_FILE`、`REQUESTS_CA_BUNDLE`
-3. Agent 中遵循 proxy env 的 HTTPS 连接会 CONNECT 到本地代理
-4. 代理做 TLS termination（用本地 CA 签发临时证书），解密流量、记录、再建立到真实上游的 TLS 连接转发
-
-**优点：** 能捕获遵循 proxy env 且信任本地 CA 的子进程 HTTPS 流量，不依赖单一 env var。
-**局限：** 需要本地 CA、有 TLS 开销；如果客户端绕过 proxy env、使用独立证书链或把请求交给未继承环境变量的后台进程，仍可能漏流量。
+## 目录
+1. [核心比喻：代理机制的本质是什么？](#1-核心比喻代理机制的本质是什么)
+2. [反向代理 (Reverse Proxy)：改写通讯录](#2-反向代理-reverse-proxy改写通讯录)
+3. [正向代理 (Forward Proxy)：设立邮局中转站](#3-正向代理-forward-proxy设立邮局中转站)
+4. [TLS 终结与 MITM 证书戏法 (关键难点)](#4-tls-终结与-mitm-证书戏法-关键难点)
+5. [打通信任链：让不同语言乖乖听话](#5-打通信任链让不同语言乖乖听话)
+6. [Antigravity 与其他 Agent 的硬核特例处理](#6-antigravity-与其他-agent-的硬核特例处理)
+7. [核心机制速查表](#7-核心机制速查表)
 
 ---
 
-## 统一的请求处理流程
+## 1. 核心比喻：代理机制的本质是什么？
 
-无论 reverse 还是 forward，请求进入代理后的处理完全一样：
+假设 **Agent 客户端**（比如 Claude Code）是“寄信人”，**大模型 API 上游**（比如 Anthropic 官网）是“收信人”。
+如果没有 `claude-tap`，寄信人直接把加密信件邮寄给收信人，任何人都无法在中途拆开（因为有 HTTPS 加密）。
 
-```mermaid
-flowchart TD
-    A[Agent 发送请求] --> B{WebSocket upgrade?}
-    B -->|是| C[ws_proxy 双向 relay + 重建]
-    B -->|否| D[解析 request body]
-    D --> E{stream: true?}
-    E -->|是| F[逐 chunk 透传 + SSEReassembler 重组]
-    E -->|否| G[等待完整响应]
-    F --> H[写 trace JSONL 记录]
-    G --> H
-    C --> H
+为了在中途记录每一轮对话的输入和输出（Trace），`claude-tap` 提供了两种劫持信件的方案：
+
+```
+方案 A：直接改写信人的“通讯录地址”（反向代理）
+方案 B：在必经的“邮局/海关”设置关卡，拦截所有外发信件（正向代理）
 ```
 
-关键组件：
-
-- **路径白名单** — 只允许 `/v1/messages`、`/v1/responses`、`/v1/models` 等已知 API path
-- **Header 脱敏** — `Authorization`/`x-api-key` 保留前缀，`Cookie`/Cosy header 全部 mask
-- **SSEReassembler** — 把流式 delta 事件重组为完整 response body
-- **WebSocket proxy** — 双向 relay + 从 WS messages 重建 request/response body
-- **TraceWriter** — 写 JSONL 并广播给 live viewer
-
 ---
 
-## 各 Client 差异一览
+## 2. 反向代理 (Reverse Proxy)：改写通讯录
 
-### Claude Code（reverse proxy）
+### 🎯 什么是反向代理？
+反向代理就像是**直接篡改了寄信人的通讯录**。
+原本通讯录上写着 `Anthropic 官网地址 = https://api.anthropic.com`。
+`claude-tap` 启动了一个本地的监听服务（比如 `http://127.0.0.1:9123`），然后在拉起 Agent 进程时，把通讯录改成了本地的这个地址。
 
-| 配置项 | 值 |
-| --- | --- |
-| base_url_env | `ANTHROPIC_BASE_URL` |
-| default_target | `https://api.anthropic.com` |
-| 特殊处理 | `inject_settings_env` 双通道注入、清除 `CLAUDECODE`/`CLAUDE_CODE_SSE_PORT` 嵌套标志 |
-
-**Claude Code 特有的观察细节：**
-
-- **Target 自动探测**：除了环境变量，还会读 `.claude/settings.local.json` → `.claude/settings.json` → `~/.claude/settings.json` 里的 `env.ANTHROPIC_BASE_URL`。如果你配置了 DeepSeek / GLM 等网关，无需额外指定 `--tap-target`。
-- **Settings 注入**：Claude Code 在某些 auth 模式下不从 env 读 base URL，而从 `--settings` CLI 参数读。所以 `inject_settings_env=True` 让 base URL 同时通过环境变量和 CLI 参数两个通道注入。
-- **嵌套检测绕过**：清除 `CLAUDECODE` 和 `CLAUDE_CODE_SSE_PORT`，防止子进程误判自己在 Claude Code 内部被嵌套。
-- **DeepSeek 兼容**：当 target 是 `api.deepseek.com/anthropic` 时，自动 hash 不兼容的 `metadata.user_id`。
-
-### Codex CLI（reverse proxy）
-
-| 配置项 | 值 |
-| --- | --- |
-| base_url_env | `OPENAI_BASE_URL` |
-| base_url_suffix | `/v1` |
-| default_target | `https://api.openai.com` |
-| 特殊处理 | `strip_path_prefix="/v1"`（OAuth 模式）、`base_url_config_key`、WebSocket 支持 |
-
-**Codex 特有的观察细节：**
-
-- **双 target 自动探测**：读 `~/.codex/auth.json`，如果是 OAuth 用户则 target 切为 `https://chatgpt.com/backend-api/codex`。
-- **路径剥除**：OAuth target 已含 backend 路径，客户端发的 `/v1/responses` 需要 strip 成 `/responses`。通过 `strip_path_prefix_unless_target_contains=("api.openai.com",)` 条件判断——API key 模式不 strip。
-- **WebSocket**：Codex OAuth 可能 upgrade 到 WebSocket。`ws_proxy.py` 双向 relay 并从 WS messages 重建 Responses API 的 input/output/tools/usage。
-
-### Kimi CLI（reverse proxy）
-
-| 配置项 | 值 |
-| --- | --- |
-| base_url_env | `KIMI_BASE_URL` |
-| default_target | `https://api.kimi.com/coding/v1` |
-| 特殊处理 | 无额外逻辑 |
-
-**Kimi 特有的观察细节：**
-
-- 最简单的 reverse proxy 场景，无特殊处理。
-- SSEReassembler 会把 `reasoning_content` delta 映射为 thinking block，`tool_calls` delta 映射为 tool_use block。
-
-### Gemini CLI（forward proxy）
-
-| 配置项 | 值 |
-| --- | --- |
-| base_url_env | `GOOGLE_GEMINI_BASE_URL` |
-| extra_base_url_envs | `GOOGLE_VERTEX_BASE_URL` |
-| default_target | `https://generativelanguage.googleapis.com` |
-| 特殊处理 | 多 Google endpoint → 必须 forward |
-
-**Gemini 特有的观察细节：**
-
-- Google OAuth / Code Assist 会访问多个 endpoint（Gemini API、Vertex AI、token 刷新等），单一 base URL 无法覆盖，所以必须用 forward proxy。
-- Viewer 把 `systemInstruction`/`contents`/`functionDeclarations`/`functionCall`/`functionResponse`/`usageMetadata` 映射成通用结构。
-
-### OpenCode（forward proxy）
-
-| 配置项 | 值 |
-| --- | --- |
-| base_url_env | `ANTHROPIC_BASE_URL`（reverse fallback 用） |
-| default_target | `https://api.anthropic.com` |
-| 特殊处理 | 多 provider → forward 捕获所有 |
-
-**OpenCode 特有的观察细节：**
-
-- 用户可能配置 Anthropic + OpenAI + OpenRouter 等多个 provider，forward proxy 可以在这些请求遵循 proxy env 时统一捕获。
-
-### Pi（forward proxy）
-
-| 配置项 | 值 |
-| --- | --- |
-| base_url_env | `OPENAI_BASE_URL`（reverse fallback 用） |
-| base_url_suffix | `/v1` |
-| default_target | `https://api.openai.com` |
-| 特殊处理 | 多 provider + WebSocket |
-
-**Pi 特有的观察细节：**
-
-- Pi 可以使用 OpenAI Codex OAuth provider 或自定义 provider registry，流量可能是 HTTP/SSE 或 WebSocket。
-- Forward proxy 捕获所有 OAuth + 自定义 upstream。
-
-### Hermes Agent（forward proxy）
-
-| 配置项 | 值 |
-| --- | --- |
-| base_url_env | `OPENAI_BASE_URL` |
-| base_url_suffix | `/v1` |
-| default_target | `https://api.openai.com` |
-| 特殊处理 | `gateway start` → `gateway run` 改写 |
-
-**Hermes 特有的观察细节：**
-
-- `hermes gateway start` 会委托给 systemd/launchd 变成 daemon，daemon 不继承 proxy env。`claude-tap` 把 `gateway start` 改写为 `gateway run`（前台运行），保证 LLM 请求被捕获。
-- Hermes 是 Python（httpx + requests），`SSL_CERT_FILE` 和 `REQUESTS_CA_BUNDLE` 让 forward proxy CA 被信任。
-
-### Cursor CLI（forward proxy）
-
-| 配置项 | 值 |
-| --- | --- |
-| base_url_env | `CURSOR_BASE_URL`（占位） |
-| default_target | `https://api2.cursor.sh` |
-| 特殊处理 | 网络 payload 不可读 + 本地 transcript 导入 |
-
-**Cursor 特有的观察细节：**
-
-- Cursor 网络 payload 是 protobuf-oriented，raw proxy records 可读性差。
-- `claude-tap` 在进程退出后从 Cursor 本地 transcript 文件导入可读记录（user/assistant/tool_use），追加到 trace 里。
-- 最终 trace 包含两层：网络层证据（raw records）+ 对话层证据（transcript records, `transport: "cursor-transcript"`）。
-
-### Qoder CLI（forward proxy）
-
-| 配置项 | 值 |
-| --- | --- |
-| base_url_env | `QODER_BASE_URL`（占位） |
-| default_target | `https://api2.qoder.sh` |
-| 特殊处理 | 多 endpoint、Cosy header 脱敏 |
-
-**Qoder 特有的观察细节：**
-
-- 访问多个 Qoder 服务端点，无稳定单一 base URL override。
-- `cosy-key`、`cosy-machinetoken`、`cosy-machineid`、`cosy-user` 等运维 header 会被完全 mask，防止泄露。
-
----
-
-## 通用机制深入
-
-### SSE 流重组
-
-几乎所有 agent 都使用 streaming。[`SSEReassembler`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/sse.py) 支持三种 SSE 格式：
-
-| 格式 | 典型 client | 重组逻辑 |
-| --- | --- | --- |
-| Anthropic Messages | Claude Code, Kimi | 累积 `content_block_delta` → text/thinking/tool_use |
-| OpenAI Responses | Codex, Pi | 从 `response.*` 事件重建 output items |
-| Chat Completions | Kimi, Hermes, OpenCode | 累积 `choices[].delta.content` + `tool_calls` |
-
-重组后，viewer 看到的是一个完整的 response body，而不是 SSE 碎片。
-
-### WebSocket 代理
-
-部分 client（Codex OAuth、Pi）使用 WebSocket。[`ws_proxy.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/ws_proxy.py) 的处理：
-
-1. 检测 `Upgrade: websocket` header
-2. 与真实上游建立 WebSocket 连接
-3. 双向 relay：client ↔ proxy ↔ upstream
-4. 记录所有 WS messages
-5. 从 messages 重建 request body（instructions, input, tools）和 response body（output, usage）
-
-### Header 脱敏
-
-所有 client 统一适用（[`SENSITIVE_HEADER_KEYS`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/proxy.py#L43)）：
-
-- `authorization` / `x-api-key` → 保留前 12 字符 + `...`
-- `cookie` / `set-cookie` → `***`
-- `cosy-*` 系列 → `***`
-
-### 终端控制权
-
-所有 client 的子进程都获得：
-- 独立进程组（`process_group=0`）
-- 前台终端控制权（`tcsetpgrp`）
-- 正确的 SIGINT/SIGTSTP 信号转发
-
-保证 TUI 交互体验不受 proxy 影响。
-
----
-
-## 总结流程图
+### 🔄 流量走向与流程图
+因为通讯录被改了，Agent 发送请求时，会**主动且直接**把请求发送到本地代理。
 
 ```mermaid
 sequenceDiagram
-    participant User
-    participant Tap as claude-tap
-    participant Agent as Agent 进程
-    participant API as 真实上游
+    participant Agent as Agent 客户端 (例如 Claude Code)
+    participant LocalProxy as claude-tap 本地反向代理 (127.0.0.1)
+    participant Upstream as 真实 API 上游 (例如 api.anthropic.com)
 
-    User->>Tap: claude-tap --tap-client {client}
-    Tap->>Tap: 读 ClientConfig
-    Tap->>Tap: 探测 target
-    Tap->>Tap: 启动 proxy (reverse 或 forward)
-    Tap->>Agent: 启动子进程 (注入 env)
+    Agent->>LocalProxy: 1. 发送 HTTP/SSE 请求 (发送到本地端口)
+    Note over LocalProxy: 2. 拦截并明文记录 request
+    LocalProxy->>Upstream: 3. 转发请求给真实上游 (使用 HTTPS)
+    Upstream-->>LocalProxy: 4. 返回流式响应 (SSE / Chunked)
+    Note over LocalProxy: 5. 记录 response，SSEReassembler 还原上下文
+    LocalProxy-->>Agent: 6. 将响应原路返回给客户端
+```
 
-    Agent->>Tap: HTTP/SSE/WebSocket 请求
-    Tap->>Tap: 记录 request
-    Tap->>API: 转发到真实上游
-    API-->>Tap: 响应 (stream/non-stream/WS)
-    Tap-->>Agent: 透传响应
-    Tap->>Tap: SSEReassembler / WS 重建
-    Tap->>Tap: 写入 trace_*.jsonl
+### 💻 代码落地与环境变量
+在代码实现中，反向代理核心逻辑在 [claude_tap/proxy.py](file:///Users/youngcan/claude-tap/claude_tap/proxy.py) 中。我们通过改写**基础端点环境变量**（`base_url_env`）实现劫持。
 
-    Agent-->>Tap: 进程退出
-    Tap->>Tap: (Cursor) 导入本地 transcript
-    Tap->>Tap: 生成 trace_*.html
-    Tap->>User: 自动打开 viewer
+例如在拉起 **Claude Code** 子进程时，我们注入：
+```bash
+ANTHROPIC_BASE_URL=http://127.0.0.1:<local_port>
+```
+而在拉起 **Codex CLI** 时，我们注入：
+```bash
+OPENAI_BASE_URL=http://127.0.0.1:<local_port>/v1
+```
+
+> [!TIP]
+> **反向代理的优点**：极其轻量、速度极快，**完全不需要进行复杂的 TLS 解密**。因为客户端和本地代理之间走的是纯 HTTP，不存在自签名证书报错问题。
+> 
+> **反向代理的局限**：必须满足两个前提：
+> 1. 客户端支持通过环境变量修改 Base URL（例如有 `ANTHROPIC_BASE_URL`）；
+> 2. 客户端只请求这单一域名（不访问其他鉴权或辅助域名）。
+
+---
+
+## 3. 正向代理 (Forward Proxy)：设立邮局中转站
+
+### 🎯 什么是正向代理？
+正向代理就像是**在系统的唯一出口设立了一个“邮局安检中转站”**。
+我们不修改客户端的通讯录，客户端依然把信寄给 `https://generativelanguage.googleapis.com`。但是，我们在拉起子进程时，在系统层面告诉它：“你是一个受控环境，你所有的外发快递，必须先交由 `127.0.0.1:9123` 这个邮局代发”。
+
+### 🔄 流量走向与流程图
+
+```mermaid
+sequenceDiagram
+    participant Agent as Agent 客户端 (例如 Gemini CLI)
+    participant LocalProxy as claude-tap 本地正向代理
+    participant Upstream as 任意真实上游 (Google / Vertex AI 等)
+
+    Agent->>LocalProxy: 1. 发送 CONNECT 隧道请求 (由于 HTTPS_PROXY 环境变量)
+    Note over LocalProxy: 2. 使用本地 CA 进行 TLS 终结 (握手解密)
+    Agent->>LocalProxy: 3. 传送明文 HTTP/SSE 数据 (被解密)
+    Note over LocalProxy: 4. 记录 request
+    LocalProxy->>Upstream: 5. 与真实上游建立 TLS 握手，发送请求
+    Upstream-->>LocalProxy: 6. 返回加密的响应数据
+    Note over LocalProxy: 7. 解密、记录并使用 SSEReassembler 重组 response
+    LocalProxy-->>Agent: 8. 用本地自签名证书重新加密，返回给客户端
+```
+
+### 💻 代码落地与环境变量
+正向代理核心逻辑在 [claude_tap/forward_proxy.py](file:///Users/youngcan/claude-tap/claude_tap/forward_proxy.py) 中。我们通过注入系统标准的代理环境变量（Proxy Envs）强行拦截：
+```bash
+HTTP_PROXY=http://127.0.0.1:<local_port>
+HTTPS_PROXY=http://127.0.0.1:<local_port>
+ALL_PROXY=http://127.0.0.1:<local_port>
+```
+
+> [!NOTE]
+> **为什么 Gemini CLI 必须用正向代理？**
+> 因为 Gemini/Google Code Assist 访问非常杂，涉及 `generativelanguage.googleapis.com`、`oauth2/v2/userinfo`、Vertex AI 端点以及 token 刷新等**多个域名**。反向代理只改一个 Base URL 就会漏掉其他请求。正向代理则可以“一网打尽”。
+
+---
+
+## 4. TLS 终结与 MITM 证书戏法 (关键难点)
+
+因为 HTTPS 流量在传输层是完全加密的，如果代理人只是盲目地转发加密字节，我们根本无法看到大模型的 System Prompt 和 Tool Call。这就必须使用 **MITM（Man-in-the-Middle，中间人）** 的解密戏法：
+
+### 🔑 假防伪标识（自签名证书）
+1. **本地 CA 创生**：在启动代理前，[claude_tap/certs.py](file:///Users/youngcan/claude-tap/claude_tap/certs.py) 会在本地生成一个独一无二的 **根证书（CA 证书）**。
+2. **动态签发**：当 Agent 客户端向代理发送 `CONNECT google.com` 请求时，本地代理会利用这个根证书，现场临时签发一张“假的” `google.com` 证书。
+3. **TLS 终结 (TLS Termination)**：客户端拿着这张假证书与本地代理握手。只要客户端**信任**我们的本地 CA，握手就能成功。此时，原本端到端的加密在本地代理处被“终结”并被解密为明文。
+4. **二次加密**：代理把内容记下来后，转过身，用标准的 HTTPS 与真实的谷歌服务器通信。
+
+```
+[Agent 客户端] <---(用假证书加密的通道)---> [claude-tap 代理] <---(用真证书加密的通道)---> [大模型真实上游]
+                                          (在这里解密成明文)
+                                            记录并保存 Trace
 ```
 
 ---
 
-## 延伸阅读
+## 5. 打通信任链：让不同语言乖乖听话
 
-- [[项目架构介绍|Architecture]] — 模块协作关系
-- [[Claude Code工作机制|Claude-Code-Context]] — 从 trace 里看 Claude Code 请求结构与 agent loop
-- [[当前支持 Agent 横向对比|Agent-Comparison]] — 各 agent 认证/传输/schema 对比
-- [[案例笔记|Case-Studies]] — DeepSeek、Codex OAuth、Hermes gateway 等实际案例
+如果客户端发现证书是“自签名的”且不信任，就会报 `CERT_HAS_EXPIRED` 或 `Self-signed certificate in certificate chain` 并崩溃。为了打通信任链，`claude-tap` 对不同运行语言的客户端做了定向注入：
+
+### 🟢 Node.js 客户端（如 Cursor CLI, OpenCode）
+Node.js 默认不认操作系统的证书链，它使用自己硬编码的受信任 CA 列表。
+* **注入手段**：
+  ```bash
+  NODE_EXTRA_CA_CERTS=/path/to/local/ca.pem
+  ```
+* **效果**：强制 Node 运行时在启动时加载并信任我们生成的 CA 证书。
+
+### 🐍 Python 客户端（如 Hermes）
+Python 的 `requests` 和 `httpx` 等库使用 `certifi` 包作为信任库。
+* **注入手段**：
+  ```bash
+  SSL_CERT_FILE=/path/to/local/ca.pem
+  REQUESTS_CA_BUNDLE=/path/to/local/ca.pem
+  ```
+* **效果**：覆盖 Python 网络库的默认根证书路径，信任本地 CA。
+
+---
+
+## 6. Antigravity 与其他 Agent 的硬核特例处理
+
+在落地真实 Agent 可观测性时，很多客户端并不守规矩，需要做很多定制化兼容：
+
+### 🛸 1. Antigravity CLI (`agy`) 的三大特殊处理
+Antigravity CLI 是 Google Code Assist 的原生命令行工具，其劫持难度极高，为此我们做了如下深度定制：
+
+* **特殊处理 A：`CLOUD_CODE_URL` 桥接模型流量**
+  * *痛点*：`agy` 由 Go 语言编写，其核心大模型请求（`/v1internal:streamGenerateContent`）**硬编码绕过了系统的 `HTTPS_PROXY`**。
+  * *解决*：我们发现它会额外读取内部变量 `CLOUD_CODE_URL`。我们在拉起子进程时强行注入 `CLOUD_CODE_URL=http://127.0.0.1:<local_port>`，强行把大模型流式流量拉回到本地代理。
+* **特殊处理 B：macOS Login Keychain（登录钥匙串）证书注入**
+  * *痛点*：Go 语言的静态 TLS 栈在 macOS 下**完全不信任 `NODE_EXTRA_CA_CERTS` 等环境变量**，直接抛出 `x509: certificate signed by unknown authority` 并闪退。
+  * *解决*：`claude-tap` 在首次检测到启动 `agy` 时，会自动运行 macOS 的 `security add-trusted-cert` 命令，将本地 CA 证书永久且安全地导入到当前用户的 **login keychain（登录钥匙串）** 中。
+  * *加分项*：此操作仅限用户级 keychain，**不需要 `sudo` 权限**，不影响系统级全局证书库，安全且无侵入。
+* **特殊处理 C：控制面指标与噪音过滤**
+  * *痛点*：`agy` 运行时会以极高频率访问控制面接口（如 Unleash 特征开关 `/api/client/features`、分析指标 `/v1internal:recordTrajectoryAnalytics`），这些并发流量会严重稀释和打乱真正的 Turn 模型轮次。
+  * *解决*：我们在 [claude_tap/dashboard.py](file:///Users/youngcan/claude-tap/claude_tap/dashboard.py) 中进行路径清洗和解析过滤，在 UI 渲染时默认聚合/隐藏非模型噪音，确保 Trace 界面清晰直观。
+
+---
+
+### 💻 2. Cursor CLI：本地 Transcript 导入
+* **痛点**：Cursor 客户端网络层使用的是非公开的 Protobuf 序列化协议，抓包只能抓到二进制字节码，无法可读化。
+* **解决**：`claude-tap` 另辟蹊径，利用 [claude_tap/cursor_transcript.py](file:///Users/youngcan/claude-tap/claude_tap/cursor_transcript.py) 在 Cursor 进程退出后，读取它写在本地的 Transcript 日志文件，将解析出来的 Markdown 会话追加导入到 Trace 中，实现 raw 抓包与可读对话的完美融合。
+
+---
+
+### 🏛️ 3. Hermes Agent：后台 Daemon 规避
+* **痛点**：`hermes gateway start` 默认会将代理放入后台 daemon（类似 systemd 守护进程）运行。而守护进程不继承当前终端拉起时的环境变量，导致流量劫持失效。
+* **解决**：`claude-tap` 在启动时进行参数重写，把 `gateway start` 拦截并自动替换为 `gateway run`（前台运行），确保其继承所有代理和证书环境变量。
+
+---
+
+## 7. 核心机制速查表
+
+| Agent 客户端 | 默认代理模式 | 核心拦截环境变量/手段 | 底层证书打通机制 | 典型模型请求 Path |
+| :--- | :--- | :--- | :--- | :--- |
+| **Claude Code** | Reverse | `ANTHROPIC_BASE_URL` | 无需证书解密 (走 HTTP) | `/v1/messages` |
+| **Codex CLI** | Reverse | `OPENAI_BASE_URL` | 无需证书解密 (支持 WS) | `/v1/responses` |
+| **Gemini CLI** | Forward | `HTTPS_PROXY` | `NODE_EXTRA_CA_CERTS` | `/v1internal:streamGenerateContent` |
+| **Antigravity** | Forward | `HTTPS_PROXY` + `CLOUD_CODE_URL` | **macOS Login Keychain 导入** | `/v1internal:streamGenerateContent` |
+| **Hermes** | Forward | `HTTPS_PROXY` (改写为前台运行) | `SSL_CERT_FILE` | `/v1/chat/completions` |
+| **Cursor** | Forward | 进程退后读取本地 transcript 文件 | 自动读取与格式转换 | `/v1/messages` 对应解析 |
+
+---
+
+> [!IMPORTANT]
+> 理解了这套“劫持 + 终结 + 注入”的闭环设计，你就掌握了 `claude-tap` 整个项目的架构命脉。下次无论是排查抓包报错，还是新增支持一个新的 Coding Agent，你都能顺藤摸瓜，快速定位。
