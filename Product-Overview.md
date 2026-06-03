@@ -1,67 +1,51 @@
-# 项目产品介绍
+# 项目产品介绍：透视 Agent 运行时的“照相机”
 
-`claude-tap` 的产品定位不是“另一个 agent”，而是 agent 运行时的本地可观测性工具。它不替代 Claude Code、Codex CLI 或 Gemini CLI，而是把这些客户端真正发给模型服务的请求记录下来，再用本地 HTML viewer 展示出来。
+`claude-tap` 的定位是 **AI Coding Agent 运行时的本地可观测性工具**。它本身不是一个新的 Agent，也不替代任何现有的 CLI 客户端，而是扮演一个“照相机”的角色——在底层无损拦截并高清记录 Agent 与大模型交互的每一个微观细节，并将其呈现为易于分析的可视化面板。
 
-## 它解决的问题
+---
 
-AI coding agent 的行为经常不好解释：它为什么没看到某个文件、为什么调用了这个工具、为什么上下文突然变大、为什么第二轮回复和第一轮差异很大。普通终端输出只能看到 agent 的最终表现，看不到模型请求里的完整上下文。
+## 🎭 痛点剧场：当 Agent 行为失控时，你在经历什么？
 
-`claude-tap` 补上的就是这层“线级可见性”：
+在使用 AI Coding Agent（如 Claude Code, Gemini CLI）进行实际开发时，你一定遇到过以下让人抓狂的经典场景：
 
-- 系统提示词实际是什么。
-- 历史 messages 是否进入本轮请求。
-- 当前有哪些工具 schema 暴露给模型。
-- 模型返回的是文本、thinking、tool use，还是错误。
-- 工具结果有没有作为下一轮上下文回传。
-- input / output / cache token 如何变化。
-- 相邻请求之间到底新增、删除或修改了哪些上下文。
+### 场景一：“鬼打墙”死循环
+> **现象**：Agent 尝试运行一个构建命令报错，接着它又跑了一次，报错，又跑了一次……在终端里，你只看到屏幕在疯狂滚动，但你不知道：**模型到底有没有意识到报错？它知不知道自己在重复？下一轮的 Prompt 里有没有把错误栈喂给它？**
 
-## 核心用户场景
+### 场景二：天价账单与 Token 暴涨
+> **现象**：只是修改了一个单测文件的一行代码，Agent 运行了 5 分钟，最后消耗了你几百万的 Token。你充满疑惑：**它是把我的整个 git 提交历史都发给大模型了吗？还是它的 System Prompt 塞了什么庞然大物？或者是之前的命令行输出太大，被无脑打包进上下文了？**
 
-### 调试 agent 行为
+### 场景三：偏向性偏差（推理走偏）
+> **现象**：Agent 坚定不移地往一个错误的排障方向走，怎么劝都拉不回来。你想确认：**它脑袋里到底还记不记得前 5 轮我们排查出的关键证据？它当前的记忆窗口是不是已经被其他垃圾日志冲刷掉了？**
 
-当 agent 产生奇怪行为时，先不要猜 prompt，而是打开 trace 看它到底收到了什么。很多问题可以直接归类：
+---
 
-- prompt 没注入。
-- 工具 schema 没传。
-- 工具结果没回填。
-- base URL 指向了错误上游。
+## 🛠️ 我们的核心价值：线级可见性
 
-### 比较多轮上下文变化
+普通终端（TUI）是面向人机交互的，它展示的是**结果**。而 `claude-tap` 是面向开发和调试的，它展示的是**因果**。我们通过以下能力还原现场：
 
-viewer 的结构化 diff 适合回答这类问题：
+* **系统设定还原**：抓取并呈现实时的 `System Prompt`，看清大模型当前背负着什么“规则枷锁”。
+* **完整上下文追踪**：看清真实的 `messages` 列表，检查哪些工具结果（Tool Results）被回填，哪些历史上下文被截断或压缩。
+* **工具曝光显式化**：清晰列出当前轮次中，客户端向大模型暴露了哪些工具（Tool Schema），模型是否因为 Schema 描述模糊而选错了工具。
+* **流式响应解析**：将流式 SSE 数据片段或 WebSocket 数据帧实时重组，不仅看最终生成的 `text`，更清晰展示模型的 `thinking` 过程以及 `tool_use` 决策点。
+* **增量变化对比 (Diff)**：支持对比相邻轮次请求的差异，一眼看出上一轮的命令输出是如何影响下一轮的模型决策的。
+* **Token 精细化审计**：统一统计 `input`、`output`、`cache_read`、`cache_creation`，帮助开发者评估 Prompt Cache 的命中效率与调用成本。
 
-- 第二轮比第一轮多了什么消息。
-- system prompt 是否变化。
-- 工具调用结果是否进入下一轮。
-- token 暴涨来自 system、messages、tools 还是 tool result。
+---
 
-### 保存可复现证据
+## 📦 产品核心功能矩阵
 
-每次运行会产生：
+| 功能模块 | 说明 | 业务价值 |
+| :--- | :--- | :--- |
+| **无感本地代理** | 提供 Reverse 与 Forward Proxy 双模代理，兼容多种网络拓扑 | 零代码侵入，双击即可捕获流量 |
+| **流式重组引擎** | 内置 SSEReassembler 与 WebSocket 还原，重组 SSE 块与数据帧 | 还原第一手推理现场，避免碎片化 |
+| **实时看板 (Live Viewer)** | 基于 SSE 推送的本地 Web 看板，随着 Agent 运行实时刷出记录 | 边跑边看，在 Agent 运行中同步排障 |
+| **结构化 Diff 面板** | 支持跨 Turn 比较 System、Messages、Tools 及 Response | 追踪上下文的“熵增”过程 |
+| **多模型 Schema 归一化** | 将 Anthropic、OpenAI、Gemini 协议映射到统一的 Viewer 概念 | 降低跨平台 Trace 的学习和分析成本 |
 
-- `trace_*.jsonl`：每行一个请求-响应记录，适合机器处理。
-- `trace_*.log`：代理运行日志。
-- `trace_*.html`：自包含 HTML viewer，适合 review、归档和分享。
+---
 
-这些文件默认保存在 `.traces/YYYY-MM-DD/` 下。
+## 🚫 产品边界与安全规范
 
-## 主要功能
-
-| 功能 | 说明 |
-| --- | --- |
-| 本地代理 | 支持 reverse proxy 和 forward proxy 两种模式 |
-| 流式捕获 | 支持 HTTP/SSE 和 WebSocket，边转发边记录 |
-| Trace JSONL | 保留结构化请求、响应、事件和耗时 |
-| HTML Viewer | 自包含、可离线打开、零外部依赖 |
-| Live Viewer | agent 运行时实时展示新增请求 |
-| Structural Diff | 对比相邻请求的 prompt、messages、tools、response |
-| Token 分析 | 统一展示 input、output、cache read、cache creation |
-| Tool Inspector | 展示工具名称、描述和 schema |
-| 多客户端支持 | 同一工作流覆盖多个 coding agent |
-
-## 产品边界
-
-`claude-tap` 只自动脱敏常见认证 header，例如 `Authorization`、`Cookie`、`x-api-key`。它不会全局清洗 prompt、请求 body 或工具输出。因此不要把 secret 写进 prompt、脚本输出或 trace 内容里。
-
-它也不是 hosted dashboard。trace 默认留在本机，HTML viewer 是本地生成的静态文件。
+* **不托管、不云化**：`claude-tap` 产生的所有 Trace 记录（JSONL, HTML, LOG）全部保存在用户本地的 `.traces/` 目录中，没有任何云端上传逻辑，确保你的项目源码和商业机密不外泄。
+* **脱敏不包揽一切**：我们仅自动对常见的鉴权 Headers（如 `Authorization`, `x-api-key`, `Cookie`）进行前缀保留或掩码处理。由于我们不理解你 Prompt 中的具体语义，因此**请勿将敏感密钥、数据库密码写入 Prompt 或是通过脚本输出到终端中**。
+* **只记录，不干涉**：`claude-tap` 仅在代理层和子进程层面进行环境变量和控制权的传递，绝不修改、拦截或篡改大模型的请求内容与输出流，确保 Agent 的行为是绝对真实的。

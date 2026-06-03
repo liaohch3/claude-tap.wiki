@@ -1,50 +1,41 @@
-# claude-tap 学习笔记
+# claude-tap 核心指南与知识库
 
-本 wiki 是 `claude-tap` 的学习笔记和源码导读。README 负责告诉用户怎么快速使用；这里更关注：这个项目为什么这样设计、真实 agent API 上下文怎么看、不同 coding agent 的 wire protocol 有什么差异。
+欢迎来到 `claude-tap` 的深度逆向与架构知识库。
 
-这里的机制说明来自 `claude-tap` 源码和本地捕获的真实 trace，是观察视角下的工程笔记；不等同于 Anthropic、OpenAI、Google 或其他 agent 厂商的官方实现文档。
+在传统的软件开发中，我们习惯于阅读结构化的日志和调用栈。但在 **AI Agent 时代**，Agent 运行在你的终端里，就像一个神秘的“黑盒”——你只能看到它在屏幕上打印出的最终一句话，却不知道它在底层的几十轮 ReAct 循环中，脑子里闪过了什么念头、调用了什么工具、又为什么突然陷入了死循环。
 
-当前内容基于主仓库 `main` 分支整理，重点参考：
+`claude-tap` 的定位，就是在这个黑盒上套一层**“高透明度的玻璃罩”**。让每一次模型请求的 System Prompt、工具 Schema、Tool Call 细节、流式响应、Token 变化以及上下文演进轨迹，全部以可视化的方式无损呈现在你面前。
 
-- [`README_zh.md`](https://github.com/liaohch3/claude-tap/blob/main/README_zh.md)
-- [`docs/support-matrix.zh.md`](https://github.com/liaohch3/claude-tap/blob/main/docs/support-matrix.zh.md)
-- [`claude_tap/cli.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/cli.py)
-- [`claude_tap/proxy.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/proxy.py)
-- [`claude_tap/forward_proxy.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/forward_proxy.py)
-- [`claude_tap/ws_proxy.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/ws_proxy.py)
-- [`claude_tap/viewer.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/viewer.py)
+这里不是官方冷冰冰的 API 说明书，而是一份**源自真实 Trace 逆向分析的工程笔记**。
 
-## 推荐阅读顺序
+---
 
-1. [[项目产品介绍|Product-Overview]]
-2. [[项目架构介绍|Architecture]]
-3. [[观察机制详解：如何拦截 Agent 流量|How-Claude-Code-Is-Observed]]
-4. [[Claude Code 工作机制（9 篇系列）|Claude-Code-Context-Index]]
-5. [[Codex 工作机制：从真实 Trace 理解|Codex-Working-Mechanism]]
-6. [[Gemini 工作机制：从真实 Trace 理解|Gemini-Working-Mechanism]]
-7. [[Antigravity 工作机制：从真实 Trace 理解|Antigravity-Working-Mechanism]]
-8. [[当前支持 Agent 横向对比|Agent-Comparison]]
-9. [[如何阅读一份 Trace|Reading-Traces]]
-10. [[新增 Agent 支持方法论|Adding-New-Agent]]
-11. [[使用 Q&A|FAQ]]
-12. [[案例笔记|Case-Studies]]
+## 🧭 探索地图（推荐阅读顺序）
 
-## 一句话理解项目
+本知识库分为三个核心板块，建议按照以下路线进行探索：
 
-`claude-tap` 是一个本地代理和 trace viewer。它把 Claude Code、Codex CLI、Gemini CLI、Kimi CLI、OpenCode、Pi、Hermes Agent、Cursor CLI、Qoder CLI、Antigravity CLI 等 coding agent 的真实 API 流量抓下来，让你能看到系统提示词、对话历史、工具 schema、工具调用、工具结果、流式响应、token 用量和请求 diff。
+### 第一板块：产品定位与核心原理
+* **[[项目产品介绍|Product-Overview]]**：Agent 可观测性到底解决了什么痛点？我们的核心价值与边界在哪里？
+* **[[项目架构介绍|Architecture]]**：透视 `claude-tap` 内部的组件协作，理解流式数据从捕获到最终呈现的流水线。
+* **[[观察机制详解：如何拦截 Agent 流量|How-Claude-Code-Is-Observed]]**：详解反向代理与正向代理的决策边界，以及打通不同语言 TLS 信任链的硬核细节。
 
-## 深入阅读：Claude Code 工作机制（9 篇）
+### 第二板块：主流 Agent 逆向分析
+* **[[Claude Code 工作机制（9 篇系列）|Claude-Code-Context-Index]]**：通过真实 Trace 拆解 Claude Code 的上下文压缩、分层记忆、Skills 沉淀与任务规划。
+* **[[Gemini 工作机制：从真实 Trace 理解|Gemini-Working-Mechanism]]**：解析 Gemini CLI 的 Schema 结构与多端点网络请求特征。
+* **[[Codex 工作机制：从真实 Trace 理解|Codex-Working-Mechanism]]**：探索 OpenAI Codex 的 Responses API、WebSocket 双向通信与状态管理。
+* **[[Antigravity 工作机制：从真实 Trace 理解|Antigravity-Working-Mechanism]]**：逆向 Google Code Assist 底层协议与自定义 URL 桥接逻辑。
+* **[[当前支持 Agent 横向对比|Agent-Comparison]]**：横向对比各大 Agent 的认证、传输协议、Schema 风格及可观测性实现难点。
 
-本系列通过 claude-tap 抓取的真实 API trace，逆向分析 Claude Code 的运行时行为——涵盖请求结构、Agent Loop、上下文压缩、Skills、Memory、Task、Plan Mode、MCP 集成、子代理共 9 篇。
+### 第三板块：排障实战与二次开发
+* **[[如何阅读一份 Trace|Reading-Traces]]**：像侦探一样阅读 Trace 视图，通过上下文因果链快速还原和诊断 Agent 的失控行为。
+* **[[新增 Agent 支持方法论|Adding-New-Agent]]**：如何为 `claude-tap` 编写配置，扩展支持全新的 Coding Agent 客户端。
+* **[[使用 Q&A 与常见问题|FAQ]]**：记录真实使用过程中的证书报错、数据跳号及环境兼容解决方案。
+* **[[经典排障案例笔记|Case-Studies]]**：DeepSeek 降级兼容、Codex WebSocket 解密等典型实战切片。
 
-➡️ **[[系列索引|Claude-Code-Context-Index]]**
+---
 
-## 学习目标
+## 💡 核心设计精髓
 
-- 从产品视角理解 `claude-tap` 解决的问题。
-- 从架构视角理解 reverse proxy、forward proxy、SSE、WebSocket、trace writer 和 viewer 的协作关系。
-- 从 Claude Code 的工作机制理解 coding agent 的上下文管理方式。
-- 从 Codex 的 Responses API、WebSocket、typed input 和 compact 机制理解它的 agent runtime。
-- 从 Antigravity 的 `CLOUD_CODE_URL` bridge 理解某些客户端为什么需要 forward proxy 加原生模型 URL 覆盖。
-- 对比不同 agent 的认证、上游 target、传输方式和 trace 可读性。
-- 学会拿一份真实 trace 反推 agent 为什么做出某个行为。
+1. **零侵入捕获**：不修改 Agent 源码，纯粹利用环境变量劫持（改写 Base URL 或注入 HTTPS 代理），保证被测 Agent 处于最真实的物理运行环境。
+2. **流式重组（SSE/WebSocket Reassembler）**：实时将零散的 SSE 碎片和 WebSocket 数据帧拼装回完整的富文本结构，为分析提供高质量的“第一现场”。
+3. **归一化视图（Normalization）**：不同厂商的 API 接口千差万别，我们将其抽象为通用的 `System`、`Messages`、`Tools`、`Response` 及 `Usage` 概念，实现“一套界面，看懂所有 Agent”。

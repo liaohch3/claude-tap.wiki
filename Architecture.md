@@ -1,115 +1,95 @@
-# 项目架构介绍
+# 项目架构介绍：可观测性“数据工厂”的流水线
 
-`claude-tap` 的核心架构可以分成六层：CLI 启动层、client 配置层、代理层、流重组层、trace 存储层和 viewer 层。
+`claude-tap` 的内部架构设计非常清晰，可以被看作是一座**“流水线式的智能数据工厂”**。
+在这个工厂中，流式原始网络字节（Raw Bytes）进入，经过层层加工、过滤、拼装和标准化，最终在展厅中呈现为直观、结构化的因果 Trace 图景。
 
-![claude-tap architecture](https://raw.githubusercontent.com/liaohch3/claude-tap/main/docs/architecture.png)
+下面，我们通过**四大流水线车间（核心分层）**来透视项目的内部设计。
 
-## 总体链路
+---
+
+## 🏭 整体数据流水线与架构图
+
+在系统启动时，由命令行入口拉起，在子进程中配置网络环境，然后引导网络流量进入我们的工厂：
 
 ```mermaid
-flowchart LR
-    User[Developer] --> CLI[claude-tap CLI]
-    CLI --> Client[Selected coding agent]
-    Client --> Proxy{Proxy mode}
-    Proxy -->|reverse: base URL env| Reverse[Reverse Proxy]
-    Proxy -->|forward: HTTPS_PROXY + local CA| Forward[Forward Proxy]
-    Reverse --> Upstream[Model/API upstream]
-    Forward --> Upstream
-    Upstream --> Reverse
-    Upstream --> Forward
-    Reverse --> Trace[trace_*.jsonl]
-    Forward --> Trace
-    Trace --> HTML[trace_*.html]
-    Trace --> Live[Live Viewer]
+flowchart TD
+    subgraph 1. 捕手车间 (Proxy Layer)
+        CLI[claude_tap/cli.py] -->|1. 注入环境拉起子进程| Agent[Agent 客户端]
+        Agent -->|2. HTTP/HTTPS 流量| ProxyChoice{代理模式}
+        ProxyChoice -->|A. 反向代理| Rev[claude_tap/proxy.py]
+        ProxyChoice -->|B. 正向代理| Fwd[claude_tap/forward_proxy.py]
+    end
+
+    subgraph 2. 拼图车间 (Reassembler Layer)
+        Rev -->|3. SSE/WS 流| Reassembler{协议类型}
+        Fwd -->|3. SSE/WS 流| Reassembler
+        Reassembler -->|SSE 流| SSE[claude_tap/sse.py]
+        Reassembler -->|WebSocket 帧| WS[claude_tap/ws_proxy.py]
+    end
+
+    subgraph 3. 档案库车间 (Store Layer)
+        SSE -->|4. 完整请求/响应 JSON| Writer[claude_tap/trace_store.py]
+        WS -->|4. 完整请求/响应 JSON| Writer
+        Cursor[cli_clients.py - Cursor 导入] -.->|5. 补齐本地 transcript| Writer
+        Writer -->|6. SQLite 事务落盘| DB[(trace.db)]
+    end
+
+    subgraph 4. 展览馆车间 (Viewer Layer)
+        DB -->|7. SSE 推送实时数据| Live[claude_tap/live.py]
+        DB -->|8. 静态导出 HTML/Markdown| Export[claude_tap/export.py]
+        Live -->|9. 归一化渲染| HTML[claude_tap/viewer.py]
+        Export -->|9. 归一化渲染| HTML
+    end
 ```
 
-## 关键模块
+---
 
-| 模块 | 文件 | 责任 |
-| --- | --- | --- |
-| CLI 入口 | [`claude_tap/cli.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/cli.py) | 解析 `--tap-*` 参数，选择 client，启动代理和子进程 |
-| Client 配置 | [`CLIENT_CONFIGS`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/cli.py#L113) | 定义每个 agent 的命令、base URL env、默认 target、默认 proxy mode |
-| Reverse proxy | [`claude_tap/proxy.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/proxy.py) | 接收本地 base URL 流量，转发到真实 upstream 并记录 |
-| Forward proxy | [`claude_tap/forward_proxy.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/forward_proxy.py) | 通过 `HTTPS_PROXY` 和本地 CA 做 CONNECT/TLS termination |
-| WebSocket proxy | [`claude_tap/ws_proxy.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/ws_proxy.py) | 代理并重建 WebSocket 请求/响应上下文 |
-| SSE 重组 | [`claude_tap/sse.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/sse.py) | 把 Anthropic、OpenAI、Chat Completions 的流式事件重组为完整响应 |
-| Trace 写入 | [`claude_tap/trace.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/trace.py) | 写 JSONL，累计 token 统计，广播给 live viewer |
-| Viewer 生成 | [`claude_tap/viewer.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/viewer.py) | 把 JSONL 嵌入 HTML，并对多 provider schema 做归一化 |
-| Live viewer | [`claude_tap/live.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/live.py) | 本地 SSE server，实时推送新增 trace 记录 |
-| Export | [`claude_tap/export.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/export.py) | 将已有 JSONL 导出为 Markdown、JSON 或 HTML |
-| 证书生成 | [`claude_tap/certs.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/certs.py) | 生成 forward proxy 的本地 CA 和站点证书 |
-| Cursor 导入 | [`claude_tap/cursor_transcript.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/cursor_transcript.py) | 从 Cursor 本地 transcript 导入可读对话记录 |
+## 🛠️ 第一车间：捕手（Proxy Layer）
 
-## Reverse proxy
+**职责**：负责在“工厂大门口”安全、无损地捕获所有出站网络流量。
 
-Reverse proxy 适合“客户端支持修改 base URL”的场景。`claude-tap` 启动本地 HTTP 服务，然后把子进程的 provider base URL env 指向本地代理。
+* **反向代理 (Reverse Proxy) —— [claude_tap/proxy.py](file:///Users/youngcan/claude-tap/claude_tap/proxy.py)**：
+  * **工位原理**：针对支持改写 Base URL 的 Agent（如 Claude Code, Codex）。我们将子进程的 `ANTHROPIC_BASE_URL` 等变量替换为本地 HTTP 监听地址。
+  * **特点**：轻量，无证书解密开销，直接监听并转发 HTTP 请求。
+* **正向代理 (Forward Proxy) —— [claude_tap/forward_proxy.py](file:///Users/youngcan/claude-tap/claude_tap/forward_proxy.py)**：
+  * **工位原理**：针对访问多端点或硬编码域名的 Agent（如 Gemini, Antigravity）。注入 `HTTPS_PROXY`，利用 [certs.py](file:///Users/youngcan/claude-tap/claude_tap/certs.py) 动态生成本地根 CA 及临时目标域名证书，进行 **TLS 终结（TLS Termination）**，解密读取流量后再与真实上游建连转发。
 
-典型例子：
+---
 
-- Claude Code：`ANTHROPIC_BASE_URL=http://127.0.0.1:<port>`
-- Codex CLI：`OPENAI_BASE_URL=http://127.0.0.1:<port>/v1`
-- Kimi CLI：`KIMI_BASE_URL=http://127.0.0.1:<port>`
+## 🧩 第二车间：拼图师（Reassembler Layer）
 
-Reverse proxy 的优点是简单、可控，路径映射也容易推理。缺点是遇到多 endpoint、多 provider 或不能改 base URL 的客户端时不够用。
+**职责**：大模型的交互绝大多数是流式的（SSE），拼图师负责把一张张“碎纸片”（Chunk/Delta）还原成一封封完整的“信件”。
 
-## Forward proxy
+* **SSE 重组器 (SSEReassembler) —— [claude_tap/sse.py](file:///Users/youngcan/claude-tap/claude_tap/sse.py)**：
+  * **拼接逻辑**：兼容三种流式格式：
+    1. **Anthropic 格式**：解析 `content_block_delta`，拼接 text、thinking 与 tool_use 块。
+    2. **OpenAI 格式**：从流式 choices 列表中重建 delta 文本与工具调用。
+    3. **Google Gemini 格式**：拼接 `candidates[].content.parts` 并聚合 usage 指标。
+* **WebSocket 中转站 —— [claude_tap/ws_proxy.py](file:///Users/youngcan/claude-tap/claude_tap/ws_proxy.py)**：
+  * **双向中转**：有些客户端（如 Codex OAuth 模式）使用 WebSocket 传输。中转站负责双向 relay 数据包，捕获 `jsonrpc` 或类似消息帧，并从中还原出类似 Responses API 的入参（Input/Tools）和出参（Output/Usage）。
 
-Forward proxy 适合“客户端会访问多个 upstream，或者没有可靠 base URL override”的场景。`claude-tap` 注入：
+---
 
-- `HTTP_PROXY`
-- `HTTPS_PROXY`
-- `ALL_PROXY`
-- `NODE_EXTRA_CA_CERTS`
-- `SSL_CERT_FILE`
-- `REQUESTS_CA_BUNDLE`
+## 🗄️ 第三车间：档案库（Store Layer）
 
-并用本地 CA 给 CONNECT 隧道里的 HTTPS 流量做 TLS termination。
+**职责**：高并发、高容错地将数据落盘归档，防止格式被特殊字符污染。
 
-默认走 forward proxy 的客户端包括：
+* **存储层架构 —— [claude_tap/trace_store.py](file:///Users/youngcan/claude-tap/claude_tap/trace_store.py)**：
+  * **核心演进**：老版本直接写纯文本 `JSONL` 文件。当工具调用输出中包含二进制内容、ANSI 颜色转义字符或未转义换行时，会导致单行 JSON 损坏，后续解析全部崩溃。
+  * **SQLite 事务设计**：新架构引入了 SQLite 存储介质。当捕手拿到拼好的 JSON 后，以数据库事务的形式先序列化为 JSON 字符串存入 `records.payload_json` 字段，彻底隔离特殊字符干扰。在用户需要时，再由导出器安全转换为标准 JSONL 或 HTML。
 
-- Gemini CLI
-- OpenCode
-- Pi
-- Hermes Agent
-- Cursor CLI
-- Qoder CLI
+---
 
-## Trace record 结构
+## 🏛️ 第四车间：展览馆（Viewer Layer）
 
-一条 JSONL 记录大致长这样：
+**职责**：把不同大模型协议千差万别的“底层方言”，翻译成用户能看懂的“普通话”，并完成可视化渲染。
 
-```json
-{
-  "timestamp": "2026-05-18T00:00:00Z",
-  "request_id": "req_xxx",
-  "turn": 1,
-  "duration_ms": 1200,
-  "transport": "websocket",
-  "upstream_base_url": "https://chatgpt.com/backend-api/codex",
-  "request": {
-    "method": "POST",
-    "path": "/v1/responses",
-    "headers": {},
-    "body": {}
-  },
-  "response": {
-    "status": 200,
-    "headers": {},
-    "body": {},
-    "sse_events": []
-  }
-}
-```
-
-WebSocket 记录会使用 `ws_events`；普通 SSE 记录使用 `sse_events`。
-
-## Viewer 的关键设计
-
-不同 provider 的 schema 差异很大：
-
-- Anthropic Messages：`system`、`messages`、`tools`、`content`
-- OpenAI Responses：`instructions`、`input`、`tools`、`output`
-- Chat Completions：`messages`、`choices`、`delta`、`tool_calls`
-- Gemini：`systemInstruction`、`contents`、`functionDeclarations`
-
-viewer 不是简单 dump JSON，而是把这些格式映射成共同概念：system、messages、tools、response output、tool use、tool result、usage。这样用户才能用同一套界面比较不同 agent。
+* **协议归一化 —— [claude_tap/viewer.py](file:///Users/youngcan/claude-tap/claude_tap/viewer.py)**：
+  * **翻译逻辑**：不同 API 上游结构差异巨大（例如 Anthropic 使用 `system` 字段，Gemini 使用 `systemInstruction.parts`，OpenAI 则是 messages 中的特殊 role）。展览馆在数据渲染前，会将这些字段映射到统一概念：
+    * `System`（系统提示词约束）
+    * `Messages`（历史对话链）
+    * `Tools`（挂载工具清单）
+    * `Response`（文本/Thinking/Tool Use 等推理结果）
+    * `Usage`（Token 用量）
+* **实时推送 (Live Viewer) —— [claude_tap/live.py](file:///Users/youngcan/claude-tap/claude_tap/live.py)**：
+  * **工位原理**：内置一个 SSE 服务器。每当档案库写入新的 Turn 时，通过长连接直接向前端 HTML 推送最新记录，无需刷新浏览器即可看到 Agent 的最新进展。
