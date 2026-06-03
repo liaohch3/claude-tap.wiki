@@ -13,33 +13,34 @@
 
 ```mermaid
 flowchart TD
-    subgraph 1. 捕手车间 (Proxy Layer)
+    subgraph P1["1. 捕手车间 (Proxy Layer)"]
         CLI[claude_tap/cli.py] -->|1. 注入环境拉起子进程| Agent[Agent 客户端]
         Agent -->|2. HTTP/HTTPS 流量| ProxyChoice{代理模式}
         ProxyChoice -->|A. 反向代理| Rev[claude_tap/proxy.py]
         ProxyChoice -->|B. 正向代理| Fwd[claude_tap/forward_proxy.py]
     end
 
-    subgraph 2. 拼图车间 (Reassembler Layer)
+    subgraph P2["2. 拼图车间 (Reassembler Layer)"]
         Rev -->|3. SSE/WS 流| Reassembler{协议类型}
         Fwd -->|3. SSE/WS 流| Reassembler
         Reassembler -->|SSE 流| SSE[claude_tap/sse.py]
         Reassembler -->|WebSocket 帧| WS[claude_tap/ws_proxy.py]
     end
 
-    subgraph 3. 档案库车间 (Store Layer)
+    subgraph P3["3. 档案库车间 (Store Layer)"]
         SSE -->|4. 完整请求/响应 JSON| Writer[claude_tap/trace_store.py]
         WS -->|4. 完整请求/响应 JSON| Writer
         Cursor[cli_clients.py - Cursor 导入] -.->|5. 补齐本地 transcript| Writer
         Writer -->|6. SQLite 事务落盘| DB[(trace.db)]
     end
 
-    subgraph 4. 展览馆车间 (Viewer Layer)
+    subgraph P4["4. 展览馆车间 (Viewer Layer)"]
         DB -->|7. SSE 推送实时数据| Live[claude_tap/live.py]
         DB -->|8. 静态导出 HTML/Markdown| Export[claude_tap/export.py]
         Live -->|9. 归一化渲染| HTML[claude_tap/viewer.py]
         Export -->|9. 归一化渲染| HTML
     end
+
 ```
 
 ---
