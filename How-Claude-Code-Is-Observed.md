@@ -173,17 +173,31 @@ Antigravity CLI 是 Google Code Assist 的原生命令行工具，其劫持难�
   * *痛点*：`agy` 运行时会以极高频率访问控制面接口（如 Unleash 特征开关 `/api/client/features`、分析指标 `/v1internal:recordTrajectoryAnalytics`），这些并发流量会严重稀释和打乱真正的 Turn 模型轮次。
   * *解决*：我们在 [claude_tap/dashboard.py](file:///Users/youngcan/claude-tap/claude_tap/dashboard.py) 中进行路径清洗和解析过滤，在 UI 渲染时默认聚合/隐藏非模型噪音，确保 Trace 界面清晰直观。
 
+### 💻 2. Cursor CLI：本地 Transcript 导入（绕过 Protobuf 与文件锁冲突）
+Cursor CLI 是本地可观测性中极其特殊的案例，其劫持流程分为“运行期时序抓包”和“退出期明文覆盖”两个阶段。
+
+* **痛点 A：网络荷载二进制化 (Protobuf)**
+  * *细节*：Cursor 与大模型上游通信不采用标准的 JSON 格式，而是使用自研且非公开的 **Protobuf (Protocol Buffers)** 二进制序列化协议。我们在正向代理中解密出来的流量全是无意义的二进制流，无法还原出对话内容。
+* **痛点 B：实时轮询的文件锁冲突 (Database Lock & Buffer)**
+  * *细节*：Cursor 运行时会将其聊天明文缓冲在内存中，并在失去焦点或切换会话时异步落盘到本地的 SQLite 数据库/日志文件中。在 IDE 运行期，系统会锁定此文件（持有 **Write Lock**）。如果我们试图在运行期用 File Watcher 实时强读它，极其容易触发 `database is locked` 错误，甚至引发客户端发生卡顿或崩溃。
+* **解决：异步后处理 (Post-processing) 归口导入**
+  * *具体实现*：
+    1. **时序捕获**：在 Cursor 运行期间，正向代理依然会拦截并生成 Trace 记录。虽然 Body 内容是乱码，但它准确记录了请求的时间戳、时序、状态码及网络耗时。
+    2. **日记导入**：当 Cursor 进程退出并释放文件写锁后，[claude_tap/cursor_transcript.py](file:///Users/youngcan/claude-tap/claude_tap/cursor_transcript.py) 会立刻被触发，读取落盘的 Transcript 日志，提取明文数据。
+    3. **融合注入**：将明文数据覆盖合并到对应的 Trace 请求中。让最终的用户既能看到精确的时序网络包，又能看到完美的明文对话内容。
+
 ---
 
-### 💻 2. Cursor CLI：本地 Transcript 导入
-* **痛点**：Cursor 客户端网络层使用的是非公开的 Protobuf 序列化协议，抓包只能抓到二进制字节码，无法可读化。
-* **解决**：`claude-tap` 另辟蹊径，利用 [claude_tap/cursor_transcript.py](file:///Users/youngcan/claude-tap/claude_tap/cursor_transcript.py) 在 Cursor 进程退出后，读取它写在本地的 Transcript 日志文件，将解析出来的 Markdown 会话追加导入到 Trace 中，实现 raw 抓包与可读对话的完美融合。
+### 🏛️ 3. Hermes Agent：后台 Daemon 规避（阻断进程的“金蝉脱壳”）
+Hermes Agent 使用 Python 编写，但其服务启动机制具有很强的逃逸特征，需要从命令行执行链层面切入拦截。
 
----
+* **痛点：环境变量不继承（后台逃逸）**
+  * *细节*：启动 Hermes 的网关服务通常使用 `hermes gateway start` 命令，该命令会在系统后台自动拉起一个常驻守护进程（Daemon）。守护进程启动时会进行会话重构，脱离当前的 Shell 会话，从而**丢失当前终端内注入的 `HTTPS_PROXY` 和本地 CA 证书等全部环境变量**。这导致模型流量直接脱轨，绕过代理流向公网。
+* **解决：重写命令行参数（锁死在前台）**
+  * *具体实现*：
+    在 `claude-tap` 拉起子进程的瞬间，我们通过代码拦截了用户的启动参数。一旦检测到 `gateway start` 参数，我们会在管道传递前将其**自动改写为 `gateway run`**。
+  * *效果*：`gateway run` 会阻止 Hermes 进程后台化，强行将其锁死在当前的终端 Shell 窗口中前台运行。这使得 Hermes 无法脱离环境变量的作用域，必须乖乖继承终端的 `HTTPS_PROXY` 设置，全部流量被完美拦截。
 
-### 🏛️ 3. Hermes Agent：后台 Daemon 规避
-* **痛点**：`hermes gateway start` 默认会将代理放入后台 daemon（类似 systemd 守护进程）运行。而守护进程不继承当前终端拉起时的环境变量，导致流量劫持失效。
-* **解决**：`claude-tap` 在启动时进行参数重写，把 `gateway start` 拦截并自动替换为 `gateway run`（前台运行），确保其继承所有代理和证书环境变量。
 
 ---
 
