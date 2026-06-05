@@ -198,13 +198,38 @@ Memory 可能已过时。System prompt 要求模型在基于 memory 给建议前
 
 ### 4.1 指令注入（System Prompt）
 
-Memory 的操作规则写在 System Prompt 的 `# auto memory` 段（12,833 chars），包含：
-- 存储路径
-- 4 种类型定义（含 XML 标签 `<types><type>...</type></types>`）
-- 存储格式（frontmatter + body）
-- 读写时机
-- 禁止存储清单
-- 验证规则（推荐前先确认文件/函数仍存在）
+Memory 的操作规则写在 System Prompt 的 `# auto memory` 段（约 12,833 字符），模型每次生成响应时都会遵从这些规则。以下是从真实的本地 API trace 中提取的指令核心结构和说明：
+
+#### 4.1.1 核心指令原文与规则定义
+
+##### A. 本地持久化路径声明
+系统会在 `# auto memory` 章节的第一句明确告知模型其本地持久化目录（路径依据当前工作目录 Slug 动态替换）：
+> "You have a persistent, file-based memory system at `/Users/youngcan/.claude/projects/-Users-youngcan-claude-tap/memory/`. This directory already exists — write to it directly with the Write tool (do not run mkdir or check for its existence)."
+> *(注：模型无需在写入前进行 `mkdir`，而是直接调用 `Write` 工具)*
+
+##### B. 四种记忆类型的 Prompt Schema 定义
+System Prompt 中使用 `<types><type>...</type></types>` 结构精确定义了 `user`、`feedback`、`project`、`reference` 4 种记忆类型，各类型的 `<description>`、`<when_to_save>` 和 `<how_to_use>` 定义规范如下：
+*   **`user`**：记录用户的角色、目标、职责和已有知识，以便针对不同经验背景的用户提供合适程度的解答。
+*   **`feedback`**：用户对工作方式的改进指导（包括纠错和肯定路径）。*特别强调双向记录机制（"Record from failure AND success"）：如果只存纠错，模型会变得过度谨慎并偏离已被验证的路径。* 其正文要求带 `Why:` 和 `How to apply:`。
+*   **`project`**：进行中的项目细节、业务目标、待修缺陷或事件。*特别规则：必须将相对日期（如 "Thursday"）转换为绝对日期（如 "2026-03-05"）进行落盘，确保记忆持久可读。*
+*   **`reference`**：指向外部系统（如 Linear、Slack 频道、Grafana 仪表盘）的指针信息。
+
+##### C. 显式排除清单（What NOT to save）
+Prompt 明确要求，**即使客户主动要求保存**，以下内容也禁止存入记忆系统：
+*   代码模式、约定、架构、文件路径或项目结构（应动态读取项目现状）。
+*   Git 历史、最近修改（`git log` / `git blame` 是唯一权威源）。
+*   调试方案和修复细节（修改已入码库，上下文已在 commit 里）。
+*   任何已经在 `CLAUDE.md` 中记录的内容。
+*   临时任务状态和当前会话工作细节（应使用 Task 规划，而不是 Memory）。
+
+##### D. 写入与索引更新的“两步走”协议
+*   **Step 1**：将记忆写入其独立 MD 文件（如 `feedback_testing.md`），使用 Frontmatter 声明 `name`、`description` 和 `metadata.type`。在正文中通过双括号 `[[memory-slug]]` 链接相关记忆。
+*   **Step 2**：在 `MEMORY.md` 索引中追加一行单行指针记录（每行建议限制在 150 字符以内，最多保留 200 行以防截断），不要在索引里直接写记忆正文。
+
+##### E. 建议推荐前的现场验证规则（Before recommending from memory）
+记忆随时间可能变质。模型在从记忆中提出建议前，被强制要求在代码库中进行实地检索（Read 确认文件是否存在，Grep 确认函数/Flag 是否仍存在）：
+> "The memory says X exists" is not the same as "X exists now." (记忆中记录的存在不等于当下实际存在)
+
 
 ### 4.2 索引注入（system-reminder）
 

@@ -347,21 +347,43 @@ Compaction 专用 API turn 全 trace 仅 **3 次**：117（流中断）、118（
 
 ---
 
-## 8. System Prompt 中的压缩声明
+## 8. System Prompt 中的上下文管理与 Git 状态快照
 
-除了客户端实际执行压缩外，System Prompt `# Context management` 段还**预先告知模型**它的对话可能被压缩：
+在每次 API 请求的 System Prompt 中，都包含一个特定的 `# Context management` 章节。根据本地 SQLite 数据库中捕获的真实系统指令，该章节具有双重作用：
 
+### 8.1 告知模型自动压缩规则
+首先，该段预先告知模型它的对话可能会在后台被自动压缩，安抚模型并引导其不要因为消息历史变短而焦虑或主动“收尾”：
 > "When the conversation grows long, some or all of the current context is summarized; the summary, along with any remaining unsummarized context, is provided in the next context window so work can continue — you don't need to wrap up early or hand off mid-task."
 
-这段声明的作用：
+### 8.2 注入初始化 Git 状态快照（gitStatus）
+这是非常关键的工程细节：**系统在初始化或会话压缩重建时，会把启动时的 Git 状态与历史提交记录作为一个静态快照注入在 `# Context management` 章节下**，具体格式如下：
+```text
+gitStatus: This is the git status at the start of the conversation. Note that this status is a snapshot in time, and will not update during the conversation.
 
-| 目的 | 机制 |
-|------|------|
-| 防止模型在上下文变长时主动"收尾" | 明确告知压缩后工作可以继续 |
-| 解释为什么消息历史可能突然变短 | 模型不会因 messages 骤降而困惑 |
-| 暗示模型无需为上下文长度焦虑 | 客户端会自动管理 |
+Current branch: codex/sqlite-trace-store
+Main branch (you will usually use this for PRs): main
+Git user: youngcan
 
-与 §1–7 观察到的实际压缩行为对照：模型看到的 Summary 块（§2）正是这段声明中所说的 "summary… provided in the next context window"。
+Status:
+M claude_tap/cli.py
+ M claude_tap/dashboard.html
+ M claude_tap/dashboard.py
+ M claude_tap/trace.py
+ M tests/test_dashboard.py
+?? claude_tap/trace_store.py
+
+Recent commits:
+6893757 chore: update changelog for v0.1.76 (#209)
+fbd390d fix: unblock protected auto release (#208)
+a762986 chore: update changelog for v0.1.75 (#198)
+1f17483 ci: enforce pull request policy gate (#199)
+f538242 fix: enable live viewer by default for all clients (#192)
+```
+
+#### 关键行为与设计：
+*   **静态快照性质**：正如提示词中强调的，`gitStatus` 是**会话启动时的一个时间截面快照**，在当前会话的 Agent Loop 运行中它**不会实时更新**。
+*   **免命令感知**：由于此快照在每轮请求中都随 System Prompt 传入，Claude Code 无需在首轮执行任何 `git status` 或 `git log` 命令即可“天生”知道当前被修改的文件和最近的 Commit 历史。
+
 
 ---
 
