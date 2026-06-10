@@ -393,6 +393,16 @@ System Prompt 中定义了 `when_to_save` 触发条件。模型在每轮处理�
 
 从 trace 看到的真实触发：用户说了分支策略的规则，模型判断这是 `project` 类型（"learn who is doing what, why"），于是自主保存。
 
+### 写入记忆或 MEMORY.md 变更会破坏当前会话的 Prompt Cache 吗？
+
+**不会**。这得益于 Claude Code 内存状态与磁盘状态隔离的工程设计：
+
+1.  **会话内消息不可变**：当模型在会话中调用工具更新磁盘上的记忆文件和 `MEMORY.md` 索引时，**当前会话内存中的 `messages[0]`（API 历史记录）不会被同步修改**。它依然保持会话启动时的快照状态。
+2.  **长对话缓存命中**：因为 `messages[0]` 字节一致，API 匹配前缀哈希时的缓存匹配（KV Cache）完全不会受到磁盘文件写入的干扰。
+3.  **冷启动延迟加载**：更新后的 `MEMORY.md` 仅在**开启下一个全新会话**（例如重新运行 `claude`）时才会被重新读取并注入。由于新会话没有先前的对话历史，这属于正常的冷启动，不会破坏已有的消息缓存。而静态的 System Prompt 和 Tools 定义（Layer 1 ~ 3）则依然可以被全局缓存命中。
+
+通过这种“当前会话保持快照、新会话延迟重载”的策略，Claude Code 完美平衡了记忆落盘与长对话下 Prompt Cache 极高命中率的性能要求。
+
 ### Memory vs CLAUDE.md vs Context Compaction Summary
 
 ```
