@@ -1,128 +1,105 @@
-# Codex App 工作机制（五）：Instructions、Skills、Memory 与线程
+# Codex App 工作机制（五）：Tools 与 App 动态能力
 
-> 本文解释 Codex App 运行时的“规则层”：基础指令、developer/user 消息、Skill 发现、Memory 注入、Goal 状态和线程工具。
-> 数据来源：真实 Codex App transcript 的 `session_meta.base_instructions`、`response_item(message)` 和 `session_meta.dynamic_tools`。
+> 本文区分 Codex App 的两类工具：`tools[]` 中的 App dynamic tools，以及 output event log 中实际调用的 runtime tools。
+> 数据来源：Turn 1-7 的 `request.body.tools`、`response.body.output` 和 viewer Tools 区块。
 >
 > **系列目录**：
-> - [（一）本地 Transcript 与运行时日志](Codex-App-Context-1)
-> - [（二）Responses Typed Input](Codex-App-Context-2)
-> - [（三）Agent Loop 与工具调用](Codex-App-Context-3)
-> - [（四）上下文续接、压缩与 Token](Codex-App-Context-4)
-> - **（五）Instructions、Skills、Memory 与线程** ← 本文
-> - [（六）CDP WebSocket 旁路证据](Codex-App-Context-6)
-> - [（七）用 claude-tap 复盘 Codex App](Codex-App-Context-7)
+> - [（一）请求结构全解](Codex-App-Context-1)
+> - [（二）Agent Loop 与工具回填](Codex-App-Context-2)
+> - [（三）本地 Transcript 导入机制](Codex-App-Context-3)
+> - [（四）上下文增长、Token 与 Cache](Codex-App-Context-4)
+> - **（五）Tools 与 App 动态能力** ← 本文
+> - [（六）Instructions 与运行时规则](Codex-App-Context-6)
+> - [（七）Task、线程与后台能力](Codex-App-Context-7)
+> - [（八）CDP 旁路与 WebSocket 证据](Codex-App-Context-8)
+> - [（九）复盘方法与 Known Gaps](Codex-App-Context-9)
 
 ---
 
 ## 一句话总结
 
-Codex App 的行为不是模型“自由发挥”。每个会话开头都有 `base_instructions`，每轮 input 里还有 developer/user 消息、workspace 环境、Skill 和 Memory 规则；App 还会通过 dynamic tools 暴露线程、自动化和工作区能力。
+Codex App 的 `tools[]` 不是“所有可执行工具”的列表，而是 App 注入给模型的动态工具平面。本 trace 的 `tools[]` 只有 3 个 `codex_app.*`，但实际 output 中还调用了 `exec_command`、`write_stdin` 和 `web_search_call`。
 
 ---
 
-## 1. instruction 层级
+## 1. viewer 中的 App dynamic tools
 
-Codex App transcript 里可以看到至少三层指令：
+![Codex App dynamic tools](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/codex-app-context/codex-app-dynamic-tools.png)
 
-| 层级 | transcript 位置 | 作用 |
-|------|-----------------|------|
-| 基础指令 | `session_meta.base_instructions` | Codex 身份、工程行为、工具规则、输出风格、上下文管理 |
-| developer message | `response_item(type=message, role=developer)` | 当前线程、仓库、App、插件、skill 等会话级约束 |
-| user message | `response_item(type=message, role=user)` | 用户这一次真正要求做的事 |
+本 trace 每轮 `tools[]` 都是同一组 3 个：
 
-重建为 Responses-style record 后，`base_instructions` 会进入 `request.body.instructions`，developer/user message 会进入 `request.body.input[]`。
+| tool | description 摘要 |
+|------|------------------|
+| `codex_app.automation_update` | 创建、更新、查看、删除 Codex App automations / heartbeat |
+| `codex_app.read_thread_terminal` | 读取当前 desktop thread 的 terminal 输出 |
+| `codex_app.load_workspace_dependencies` | 定位 App 打包的 Node/Python/文档处理依赖 |
 
-这意味着：如果你想解释“为什么 Codex 没有直接改文件，而是先读 AGENTS.md”，答案通常不在 assistant text，而在 instruction 层。
-
----
-
-## 2. AGENTS.md 与仓库规则
-
-Codex App 会把当前 workspace 的规则作为 developer/user context 注入。例如：
-
-| 规则来源 | 典型内容 |
-|----------|----------|
-| `AGENTS.md` | 代码风格、验证 gate、commit / PR 要求、文档边界 |
-| environment context | cwd、shell、日期、时区、sandbox、approval |
-| app context | Codex desktop 特有工具、线程协调、文件显示方式 |
-
-这些规则不是“建议文本”，而是模型每轮决策时会看到的上下文。因此，trace 里看到模型先跑 `git diff --stat`、不碰冲突文件、避免 destructive command，往往都是 instruction 层直接约束的结果。
-
----
-
-## 3. Skills：按需读取，不是全量塞入
-
-Codex App runtime 中的 Skill 机制更像“可发现的本地执行指南”：
+命名规则来自 transcript import：
 
 ```text
-Skill index / available skills
-  ↓ 用户请求命中 skill 描述
-读取对应 SKILL.md
-  ↓ 如有需要，再读取 references/scripts/assets
-按 skill 指令执行任务
+namespace + "." + name
 ```
 
-关键约束：
-
-- Skill 的入口是 `SKILL.md`。
-- 触发后要完整读取该 `SKILL.md`。
-- 相对路径要相对于 skill 目录解析。
-- 脚本和模板优先复用，不手抄大段逻辑。
-- 没触发的 skill 不应全部读入上下文。
-
-这和 Claude Code 的 Skills 系统类似，但 Codex App transcript 的证据重点是：Skill 规则出现在 instructions / developer context 中，具体执行痕迹表现为后续文件读取、命令执行和工具调用。
+例如 namespace=`codex_app`、name=`automation_update` → `codex_app.automation_update`。
 
 ---
 
-## 4. Memory：索引先行，按需展开
+## 2. runtime tools 不一定出现在 `tools[]`
 
-Codex App 会把记忆系统作为 runtime guidance 注入。常见模式：
+本 trace 实际 output 调用：
 
-```text
-memory_summary.md       -> 快速摘要
-MEMORY.md               -> 可搜索 registry
-rollout_summaries/*.md  -> 历史会话证据
-skills/<skill-name>/    -> skill 相关记忆
-```
+| tool / item | output 调用次数 | 说明 |
+|-------------|----------------:|------|
+| `exec_command` | 12 | 本地 shell 执行 |
+| `write_stdin` | 1 | 对已有 terminal session 写入 / poll |
+| `web_search_call` | 3 | OpenAI/Codex 内置搜索事件 |
 
-工作方式不是“把所有记忆全文塞进 prompt”，而是：
+这些并没有作为 `codex_app.*` dynamic tools 出现在 `tools[]`。因此读 trace 时要分两步：
 
-1. 先看 summary，判断是否相关。
-2. 用关键词搜索 MEMORY.md。
-3. 必要时只打开 1-2 个相关 rollout summary。
-4. 如果使用了 memory，最终回答带 memory citation。
-
-所以 Memory 的作用是降低重复探索成本，而不是替代当前验证。容易漂移的事实仍需要重新查当前 repo、当前 trace 或当前线上状态。
+1. 看 `request.body.tools`：App 额外注入了哪些工具。
+2. 看 `response.body.output`：模型本轮实际调用了哪些工具。
 
 ---
 
-## 5. Goal、Plan 与线程工具
+## 3. `exec_command` 的调用形态
 
-Codex App 的 dynamic tools 里能看到线程和 App 状态管理能力，例如：
+典型 output：
 
-```text
-codex_app.create_thread
-codex_app.read_thread
-codex_app.send_message_to_thread
-codex_app.fork_thread
-codex_app.handoff_thread
-codex_app.set_thread_pinned
-codex_app.set_thread_archived
-codex_app.load_workspace_dependencies
-codex_app.read_thread_terminal
-codex_app.automation_update
+```json
+{
+  "type": "function_call",
+  "name": "exec_command",
+  "arguments": "{\"cmd\":\"sed -n '1,240p' README.md\",\"workdir\":\"/Users/...\",\"yield_time_ms\":1000}",
+  "call_id": "call_..."
+}
 ```
 
-这些工具说明 Codex App runtime 不只是一个单线程聊天框。它能：
+这说明工具执行仍由本地 runtime 完成，模型只输出结构化调用请求；本地执行结果再写回 transcript。
 
-| 能力 | 作用 |
-|------|------|
-| thread coordination | 创建、读取、转交、归档线程 |
-| workspace dependency loading | 获取 App 打包的 Node/Python/文档处理依赖 |
-| terminal reading | 读取当前 App terminal 输出 |
-| automation | 创建或管理提醒、监控、周期任务 |
+---
 
-Goal / Plan 相关工具则让模型把长期任务状态显式记录下来，而不是只靠自然语言记忆。
+## 4. `web_search_call` 是特殊 item
+
+Turn 4 output 中 `web_search_call` 和 `function_call(exec_command)` 同轮共存：
+
+![Codex App tool use output](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/codex-app-context/codex-app-tool-use-output.png)
+
+`web_search_call` 不是普通 `function_call`，它是 Responses/Codex 的内置搜索事件。viewer 为了统一显示，会把它也归入 tool/use 视角。
+
+---
+
+## 5. 与 MCP 工具的区别
+
+本 trace 没有连接 MCP server，因此没有 `mcp__<server>__<tool>` 或 MCP resources。对比：
+
+| 类型 | 本 trace 是否出现 | 形态 |
+|------|------------------|------|
+| App dynamic tool | 是 | `codex_app.*` in `tools[]` |
+| Runtime shell tool | 是 | `function_call(name=exec_command)` |
+| Built-in web search | 是 | `web_search_call` |
+| MCP tool | 否 | 未观测 |
+
+因此不能从本 trace 推断 Codex App 的 MCP 集成细节，只能说明它的 App dynamic tools 与 runtime tools 是两层不同机制。
 
 ---
 
@@ -130,17 +107,16 @@ Goal / Plan 相关工具则让模型把长期任务状态显式记录下来，�
 
 | 结论 | 来源 | 可信度 |
 |------|------|--------|
-| `base_instructions` 会进入运行时上下文 | transcript 直接记录 | ✅ 确定 |
-| developer/user message 是 typed input 的一部分 | transcript 直接记录 | ✅ 确定 |
-| dynamic tools 暴露 App 线程和 workspace 能力 | `session_meta.dynamic_tools` | ✅ 确定 |
-| Skill 采用按需读取 `SKILL.md` 的执行模式 | instructions / 实际工具调用痕迹 | ✅ 确定 |
-| Memory 全量常驻模型上下文 | 不成立，实际是 summary + registry + 按需读取 | ✅ 确定 |
-| App 内部线程调度队列实现 | 未暴露 | ❓ 未知 |
+| `tools[]` 中有 3 个 `codex_app.*` 工具 | viewer / raw JSONL | ✅ 确定 |
+| output 实际调用了 `exec_command`、`write_stdin`、`web_search_call` | output item 分布 | ✅ 确定 |
+| App dynamic tools 与 runtime tools 是不同平面 | `tools[]` 与 output 对比 | ✅ 确定 |
+| 本 trace 证明了 MCP 工具注入方式 | 未连接 MCP，不能证明 | ❓ 未知 |
+| `web_search_call` 等同普通 function tool | 不成立，item type 不同 | ✅ 确定 |
 
 ---
 
 ## 上一篇 / 下一篇
 
-上一篇：[（四）上下文续接、压缩与 Token](Codex-App-Context-4)
+上一篇：[（四）上下文增长、Token 与 Cache](Codex-App-Context-4)
 
-下一篇：[（六）CDP WebSocket 旁路证据](Codex-App-Context-6)
+下一篇：[（六）Instructions 与运行时规则](Codex-App-Context-6)

@@ -1,170 +1,124 @@
-# Codex App 工作机制（六）：CDP WebSocket 旁路证据
+# Codex App 工作机制（六）：Instructions 与运行时规则
 
-> 本文解释 `claude-tap` 如何在 Codex App 暴露 debug endpoint 时，通过 Chrome DevTools Protocol 记录 WebSocket frame，作为 transcript 之外的旁路证据。
-> 数据来源：`claude_tap.codex_app_cdp` 的实现和对应测试。
+> 本文解释 Codex App 的规则层如何进入模型上下文：base instructions、developer message、workspace metadata 与权限策略。
+> 数据来源：Turn 1 `request.body.instructions` 与 `request.body.input`。
 >
 > **系列目录**：
-> - [（一）本地 Transcript 与运行时日志](Codex-App-Context-1)
-> - [（二）Responses Typed Input](Codex-App-Context-2)
-> - [（三）Agent Loop 与工具调用](Codex-App-Context-3)
-> - [（四）上下文续接、压缩与 Token](Codex-App-Context-4)
-> - [（五）Instructions、Skills、Memory 与线程](Codex-App-Context-5)
-> - **（六）CDP WebSocket 旁路证据** ← 本文
-> - [（七）用 claude-tap 复盘 Codex App](Codex-App-Context-7)
+> - [（一）请求结构全解](Codex-App-Context-1)
+> - [（二）Agent Loop 与工具回填](Codex-App-Context-2)
+> - [（三）本地 Transcript 导入机制](Codex-App-Context-3)
+> - [（四）上下文增长、Token 与 Cache](Codex-App-Context-4)
+> - [（五）Tools 与 App 动态能力](Codex-App-Context-5)
+> - **（六）Instructions 与运行时规则** ← 本文
+> - [（七）Task、线程与后台能力](Codex-App-Context-7)
+> - [（八）CDP 旁路与 WebSocket 证据](Codex-App-Context-8)
+> - [（九）复盘方法与 Known Gaps](Codex-App-Context-9)
 
 ---
 
 ## 一句话总结
 
-CDP capture 是旁路观察，不是代理。它连接 Codex App 暴露的 debug endpoint，监听 `Network.webSocket*` 事件，把 WebSocket request frames 和 response events 重建成 viewer 可读的 websocket trace；如果 CDP 不可用，Codex App 复盘仍以本地 transcript 为准。
+Codex App 的行为不是只由用户消息决定。每轮请求包含 21K+ 字符的 `instructions`，并在 `input[]` 里放入 developer/user messages、权限、App context 和 workspace metadata；这些共同决定模型如何使用工具。
 
 ---
 
-## 1. 默认入口
+## 1. instructions 在 Trace tab 中的位置
 
-`claude-tap` 的默认 Codex App CDP endpoint：
+![Codex App trace input](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/codex-app-context/codex-app-trace-input.png)
 
-```text
-http://127.0.0.1:9238
-```
+viewer 的 Trace tab 把 `instructions` 展示为 `system` 字段。它不是 transcript 里的普通 user message，而是由 importer 从 `session_meta.base_instructions` 放入 Responses-style request body。
 
-启动 `--tap-client codexapp` 时，transcript import 是主路径；CDP 是自动尽力补充：
+本 trace 的 `instructions` 特征：
 
-```text
-transcript import: 必选主线
-CDP websocket capture: 可选旁路
-```
-
-这点很重要：CDP 失败不会让 Codex App 支持失效。
+| 字段 | 数值 / 内容 |
+|------|-------------|
+| 长度 | 21,459 chars |
+| 开头 | `You are Codex, a coding agent based on GPT-5...` |
+| 核心 | 工程协作、工具使用、文件编辑、验证、输出格式 |
+| 可信度 | raw JSONL 直接可见 |
 
 ---
 
-## 2. target 选择
+## 2. developer message：运行时补充层
 
-CDP endpoint 可能暴露多个 target，例如 app、webview、page、service_worker、DevTools 页面。`claude-tap` 会给 target 打分：
+Turn 1 的 input 有 3 条 message，其中至少一条 developer message。developer message 中包含：
 
-| target | 处理 |
-|--------|------|
-| `app` | 高优先级 |
-| `webview` | 高优先级 |
-| `page` | 可用 |
-| `iframe` | 低优先级 |
-| `background_page` / `service_worker` | 排除 |
-| DevTools 页面 | 排除 |
+| 内容类型 | 例子 |
+|----------|------|
+| permissions | sandbox、network、approval policy |
+| app context | Codex desktop 特有能力 |
+| workspace context | cwd、shell、日期、timezone |
+| repo rules | AGENTS.md / maintainer workflow |
 
-加分项：
-
-- title 或 url 包含 `codex`
-- url 是 localhost / 127.0.0.1
-- file URL
-- target 有 title
-
-目标是连接真正承载 Codex App UI / webview 的 target，而不是连接到 DevTools 自己。
+这些不是 UI 文案，而是模型每轮都能看到的约束。例如本 trace 的工具调用不会使用 `sandbox_permissions`，就是因为 developer context 明确禁止。
 
 ---
 
-## 3. CDP 监听哪些事件
+## 3. metadata：会话身份与工作目录
 
-连接 target 后，`claude-tap` 发送：
-
-```text
-Network.enable
-```
-
-然后处理这些事件：
-
-| CDP method | 作用 |
-|------------|------|
-| `Network.webSocketCreated` | 发现 WebSocket 连接 |
-| `Network.webSocketWillSendHandshakeRequest` | 记录 request headers |
-| `Network.webSocketHandshakeResponseReceived` | 记录 response status / headers |
-| `Network.webSocketFrameSent` | 记录客户端发出的 frame |
-| `Network.webSocketFrameReceived` | 记录服务端返回的 event |
-| `Network.webSocketClosed` | 连接关闭时 flush 未完成记录 |
-
-只要 frame payload 是 JSON，并且看起来像 Responses 请求或事件，就会被归入当前 response bucket。
-
----
-
-## 4. 如何重建 WebSocket record
-
-CDP 只给 frame，不直接给完整 HTTP body。`claude-tap` 会做两次重建：
-
-```text
-client frames  -> reconstruct_ws_request_body()
-server events  -> reconstruct_ws_response_body()
-```
-
-生成的 trace record 形态：
+请求体 metadata：
 
 ```json
 {
-  "transport": "websocket",
-  "request": {
-    "method": "WEBSOCKET",
-    "path": "/backend-api/codex/responses",
-    "headers": {},
-    "body": {"type": "response.create", "model": "gpt-5.5"}
-  },
-  "response": {
-    "status": 101,
-    "headers": {},
-    "body": {"id": "resp_...", "output": []}
-  },
-  "capture": {
-    "source": "codexapp-cdp",
-    "cdp_request_id": "..."
-  }
+  "codex_app_session_id": "019e55e0-...",
+  "codex_app_source": "vscode",
+  "cwd": "/Users/youngcan/stock/pi"
 }
 ```
 
-如果开启 `--tap-store-stream-events`，还会把原始 request / response event 数组放进 `ws_events`，方便排查重建逻辑。
+请求 header：
 
----
-
-## 5. Header 脱敏
-
-CDP 能看到 WebSocket handshake headers，因此必须脱敏。`claude-tap` 通过通用 `filter_headers(..., redact_keys=True)` 处理 header：
-
-```text
-Authorization: Bearer ... -> [redacted]
-Cookie: ...               -> [redacted]
+```json
+{
+  "x-codex-app-session-id": "019e55e0-...",
+  "x-codex-version": "0.133.0-alpha.1"
+}
 ```
 
-这是 CDP 旁路比 transcript 更敏感的地方。transcript 主要是运行时 item；CDP 可能接触网络层认证信息，所以写入 trace 前必须过滤。
+这些字段让 trace 能回答三个问题：
+
+1. 这是哪个 App session？
+2. 任务从哪个 Codex App surface 发起？
+3. 当时模型认为自己在哪个 workspace？
 
 ---
 
-## 6. 为什么不是直接代理
+## 4. 与 Claude Code system prompt 的差异
 
-Codex App 模式没有走 reverse proxy，原因是：
+| 维度 | Claude Code | Codex App |
+|------|-------------|-----------|
+| 主规则字段 | `system[]` blocks | `instructions` |
+| 动态上下文 | `messages[]` | typed `input[]` |
+| 工具定义 | `tools[]` | `tools[]` + runtime item plane |
+| 环境注入 | system-reminder / CLAUDE.md | developer/user typed messages + metadata |
+| reasoning | 常见 thinking block | `reasoning` item，多为 encrypted_content |
 
-| 方案 | 问题 |
-|------|------|
-| reverse proxy | 桌面 App 未必读取 `OPENAI_BASE_URL`，且可能使用内部 ChatGPT backend / WebSocket |
-| forward proxy | 需要处理桌面 App TLS 信任、系统代理和多端点副作用 |
-| transcript import | 稳定、低侵入、直接来自 App 本地运行日志 |
-| CDP capture | 只在 debug endpoint 可用时补充 raw network 证据 |
-
-所以默认设计是：**transcript-first，CDP-enrich second，proxy last**。
+所以 Codex App 的“system prompt”不要按 Claude Code 的 block 分层照搬。它在 viewer 里被归一化为 system，但 raw shape 是 Responses instructions。
 
 ---
 
-## 7. 可观测事实 vs 推断
+## 5. Skills / Memory 的证据边界
+
+本 trace 的 Codex App version 是 `0.133.0-alpha.1`，`instructions` 中未观测到当前 Codex 桌面运行时常见的完整 Skills / Memory 章节。因此本文只对本 trace 可见的 instructions / developer context 下结论。
+
+更高版本 Codex App 的 Skills / Memory 行为应另取 trace 验证，不能把当前运行时 prompt 直接反向写入这份旧 trace。
+
+---
+
+## 6. 可观测事实 vs 推断
 
 | 结论 | 来源 | 可信度 |
 |------|------|--------|
-| CDP 默认 endpoint 是 `127.0.0.1:9238` | 实现常量 | ✅ 确定 |
-| CDP 捕获的是 Network WebSocket frame | `Network.webSocket*` handlers | ✅ 确定 |
-| CDP record 会脱敏 headers | `filter_headers(..., redact_keys=True)` | ✅ 确定 |
-| CDP 是补充证据，不替代 transcript | README / 实现路径 | ✅ 确定 |
-| App 一定始终开放 debug endpoint | 不成立 | ✅ 确定 |
-| 无 CDP 时无法复盘 Codex App | 不成立；transcript 仍可复盘 | ✅ 确定 |
+| `instructions` 是 21K+ 字符的基础规则 | raw JSONL | ✅ 确定 |
+| developer message 承载权限和 App context | Turn 1 input | ✅ 确定 |
+| metadata 记录 session/source/cwd | Turn 1-7 request body | ✅ 确定 |
+| Codex App rules 与 Claude Code system blocks 完全同构 | 不成立 | ✅ 确定 |
+| 本 trace 能证明新版 Skills / Memory 完整机制 | 不能；需要新版 trace | ❓ 未知 |
 
 ---
 
 ## 上一篇 / 下一篇
 
-上一篇：[（五）Instructions、Skills、Memory 与线程](Codex-App-Context-5)
+上一篇：[（五）Tools 与 App 动态能力](Codex-App-Context-5)
 
-下一篇：[（七）用 claude-tap 复盘 Codex App](Codex-App-Context-7)
+下一篇：[（七）Task、线程与后台能力](Codex-App-Context-7)

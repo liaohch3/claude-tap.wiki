@@ -1,171 +1,160 @@
-# Codex App 工作机制（一）：本地 Transcript 与运行时日志
+# Codex App 工作机制（一）：请求结构全解
 
-> 本文拆解 Codex App 最稳定的可观测面：本地 session JSONL transcript。
-> 数据来源：`~/.codex/sessions` 中的真实 Codex App 会话，以及 `claude-tap --tap-client codexapp` 导入后的 viewer records。
+> 本文基于真实 Codex App transcript 导入后的 7 条 Responses-style records，拆解 Codex App 每轮请求的结构。
+> 数据来源：claude-tap SQLite session `2f6f1ceb-0e84-4eaf-8103-79361a0892f3`，Codex App `0.133.0-alpha.1`，`transport=codex-app-transcript`。
 >
 > **系列目录**（[索引页](Codex-App-Context-Index)）：
-> - **（一）本地 Transcript 与运行时日志** ← 本文
-> - [（二）Responses Typed Input](Codex-App-Context-2)
-> - [（三）Agent Loop 与工具调用](Codex-App-Context-3)
-> - [（四）上下文续接、压缩与 Token](Codex-App-Context-4)
-> - [（五）Instructions、Skills、Memory 与线程](Codex-App-Context-5)
-> - [（六）CDP WebSocket 旁路证据](Codex-App-Context-6)
-> - [（七）用 claude-tap 复盘 Codex App](Codex-App-Context-7)
+> - **（一）请求结构全解** ← 本文
+> - [（二）Agent Loop 与工具回填](Codex-App-Context-2)
+> - [（三）本地 Transcript 导入机制](Codex-App-Context-3)
+> - [（四）上下文增长、Token 与 Cache](Codex-App-Context-4)
+> - [（五）Tools 与 App 动态能力](Codex-App-Context-5)
+> - [（六）Instructions 与运行时规则](Codex-App-Context-6)
+> - [（七）Task、线程与后台能力](Codex-App-Context-7)
+> - [（八）CDP 旁路与 WebSocket 证据](Codex-App-Context-8)
+> - [（九）复盘方法与 Known Gaps](Codex-App-Context-9)
 
 ---
 
 ## 一句话总结
 
-Codex App 不需要像 CLI 那样通过 `OPENAI_BASE_URL` 反向代理来观察。它会把桌面运行时会话写入本地 `~/.codex/sessions/**/*.jsonl`；`claude-tap` 读取这些 JSONL，把它们重建为接近 OpenAI Responses API 的 trace records。
+Codex App 不是把 Claude Code 那种 `system + messages + tools` 原样发出去。它更接近 OpenAI Responses 风格：`instructions` 承载基础规则，`input[]` 是 typed event log，`tools[]` 是 App 注入的动态工具，`response.output[]` 返回 reasoning、message、function_call 等 item。
 
 ---
 
-## 1. 本地目录结构
+## 1. Turn 1 请求概览
 
-Codex App 的默认 home 是：
+导入后的 Turn 1 在 viewer 中显示为：
 
-```text
-~/.codex
-```
+![Codex App trace input](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/codex-app-context/codex-app-trace-input.png)
 
-会话 transcript 位于：
-
-```text
-~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl
-```
-
-如果设置了 `CODEX_HOME`，则从：
-
-```text
-$CODEX_HOME/sessions
-```
-
-读取。`claude-tap` 的导入逻辑会递归扫描 `sessions` 下的 `*.jsonl`，按修改时间发现新会话，并持续读取追加行。
-
----
-
-## 2. transcript 的四类 row
-
-真实 Codex App session JSONL 不是普通聊天记录，而是运行时事件流。最重要的是四类 row：
-
-| row type | 作用 | 典型字段 |
-|----------|------|----------|
-| `session_meta` | 会话元信息，只在开头或状态变化时出现 | `id`、`cwd`、`originator`、`cli_version`、`source`、`base_instructions`、`dynamic_tools` |
-| `turn_context` | 模型轮次上下文 | `model`、`cwd`、`workspace_roots`、`approval_policy`、`sandbox_policy`、`summary` |
-| `response_item` | 模型输入/输出 item | `message`、`reasoning`、`function_call`、`function_call_output`、`web_search_call` |
-| `event_msg` | App / runtime 事件 | `task_started`、`user_message`、`agent_message`、`token_count`、`web_search_end` |
-
-一个最小化时序如下：
-
-```text
-session_meta
-event_msg(task_started)
-response_item(message: developer)
-response_item(message: user)
-turn_context(model: gpt-5.5)
-response_item(reasoning)
-response_item(message: assistant)
-response_item(function_call)
-response_item(function_call_output)
-event_msg(token_count)
-```
-
-这已经足够重建一次「模型看到什么、要求做什么、本地执行了什么、用了多少 token」的运行时切片。
-
----
-
-## 3. session_meta：App 启动时的运行时边界
-
-`session_meta` 是理解 Codex App 的入口。一个真实样本中可以看到：
-
-| 字段 | 说明 |
-|------|------|
-| `id` | App thread / rollout session id |
-| `originator` | 例如 `Codex Desktop`，说明来源是桌面端 |
-| `source` | 例如 `vscode`，说明任务来自哪个 App surface |
-| `thread_source` | 用户发起、恢复、后台等来源 |
-| `cwd` | 当前工作目录 |
-| `cli_version` | Codex App / runtime 版本 |
-| `base_instructions` | 本轮基础系统/开发者指令 |
-| `dynamic_tools` | App 注入的动态工具列表 |
-
-**关键点**：`base_instructions` 和 `dynamic_tools` 不是 UI 展示文案，而是会进入 agent runtime 的上下文和工具可用性边界。
-
----
-
-## 4. turn_context：每轮的执行环境快照
-
-`turn_context` 让 transcript 不只是「消息列表」。它把本轮运行时环境也写下来：
-
-| 字段 | 说明 |
-|------|------|
-| `model` | 本轮使用的模型，例如 `gpt-5.5` |
-| `workspace_roots` | 当前可见工作区 |
-| `approval_policy` | 是否需要用户批准工具操作 |
-| `sandbox_policy` / `permission_profile` | 文件系统和命令执行约束 |
-| `timezone` / `current_date` | 时间上下文 |
-| `collaboration_mode` | 默认模式、Plan mode 等协作状态 |
-| `summary` | `none` 或 `auto`，表示是否处在自动摘要/续接状态 |
-
-这解释了为什么同样一句用户请求，在不同 thread、不同目录、不同权限下会触发完全不同的工具策略。
-
----
-
-## 5. claude-tap 如何把 transcript 变成 trace
-
-`claude-tap --tap-client codexapp` 做的是导入和归一化，不是代理：
-
-```text
-Codex App transcript row
-  ↓
-_TranscriptParser.feed()
-  ↓
-Responses-style record
-  ↓
-TraceWriter
-  ↓
-Dashboard / HTML viewer
-```
-
-导入后的 record 具有稳定形状：
+对应核心字段：
 
 ```json
 {
-  "transport": "codex-app-transcript",
-  "upstream_base_url": "codex-app://sessions",
-  "request": {
-    "method": "CODEX_APP_TRANSCRIPT",
-    "path": "/v1/responses",
-    "body": {
-      "type": "response.create",
-      "model": "gpt-5.5",
-      "input": []
-    }
-  },
-  "response": {
-    "status": 200,
-    "body": {
-      "object": "response",
-      "status": "completed",
-      "output": []
-    }
+  "type": "response.create",
+  "model": "gpt-5.5",
+  "instructions": "...21,459 chars...",
+  "input": [
+    {"type": "message", "role": "developer", "content": [...]},
+    {"type": "message", "role": "user", "content": [...]},
+    {"type": "message", "role": "user", "content": [...]}
+  ],
+  "tools": [
+    {"type": "function", "name": "codex_app.automation_update"},
+    {"type": "function", "name": "codex_app.read_thread_terminal"},
+    {"type": "function", "name": "codex_app.load_workspace_dependencies"}
+  ],
+  "metadata": {
+    "codex_app_session_id": "019e55e0-...",
+    "codex_app_source": "vscode",
+    "cwd": "/Users/youngcan/stock/pi"
   }
 }
 ```
 
-这里的 `/v1/responses` 是为了让 viewer 复用 Responses API 的阅读模型；它不代表 `claude-tap` 在 App 模式下真的创建了 HTTP reverse proxy。
+Turn 1 的 usage：
+
+| 字段 | 数值 | 说明 |
+|------|-----:|------|
+| `input_tokens` | 30,903 | 本轮上下文总输入 |
+| `cache_read_input_tokens` | 4,992 | 命中 prompt cache 的输入 |
+| `output_tokens` | 1,471 | 本轮输出 token |
+| `reasoning_output_tokens` | 1,167 | reasoning token |
+| `total_tokens` | 32,374 | viewer 展示的 turn token 总量 |
 
 ---
 
-## 6. 可观测事实 vs 推断
+## 2. transport metadata：这不是代理请求
+
+同一条 record 的 metadata 清楚显示：
+
+![Codex App transport metadata](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/codex-app-context/codex-app-transport-metadata.png)
+
+| 字段 | 值 | 含义 |
+|------|----|------|
+| `transport` | `codex-app-transcript` | 来源是本地 transcript import |
+| `upstream_base_url` | `codex-app://sessions` | 不是 HTTP upstream |
+| `method` | `CODEX_APP_TRANSCRIPT` | claude-tap 合成的导入方法 |
+| `path` | `/v1/responses` | 为了复用 Responses viewer 形状 |
+| `model` | `gpt-5.5` | transcript 中的模型 |
+| `status` | `200` | 导入记录重建为成功 response |
+
+这和 Codex CLI 的 WebSocket trace 不一样：Codex CLI 可以真的看到 `WEBSOCKET /v1/responses`；Codex App transcript import 只能说明“本地日志被重建成 Responses-style shape”，不能直接证明 raw network frame。
+
+---
+
+## 3. `instructions`：基础规则层
+
+`request.body.instructions` 来自 transcript 的 `session_meta.base_instructions`。在本 trace 中长度约 21K 字符，开头是 Codex 身份与工程行为规则：
+
+```text
+You are Codex, a coding agent based on GPT-5.
+You and the user share one workspace...
+```
+
+它承担 Claude Code `system` block 的一部分职责，但在 Responses shape 中是单独字段，而不是 messages 数组的一条 system message。
+
+---
+
+## 4. `input[]`：typed event log
+
+Turn 1 只有 3 个 input items；到了 Turn 7 已增长到 47 个。类型不是普通聊天 messages，而是 event log：
+
+| item type | 角色 / 关键字段 | 说明 |
+|-----------|-----------------|------|
+| `message` | `developer` | 运行时约束、App context、权限和仓库规则 |
+| `message` | `user` | 用户输入、图片、文件引用 |
+| `message` | `assistant` | 之前已经给用户看的回复 |
+| `reasoning` | `encrypted_content` | reasoning 状态；本 trace 明文不可读 |
+| `function_call` | `name`、`call_id`、`arguments` | 模型要求本地 runtime 执行工具 |
+| `function_call_output` | `call_id`、`output` | 本地工具结果，回填给下一轮 |
+| `web_search_call` | `action` | web search / open page 行为 |
+
+这就是 Codex App 与普通聊天 UI 的核心差异：模型不是只看“用户和助手说过什么”，还看完整工具调用链。
+
+---
+
+## 5. `tools[]`：App 动态能力
+
+本 trace 每轮都有 3 个 App dynamic tools：
+
+| tool | 作用 |
+|------|------|
+| `codex_app.automation_update` | 创建、查看、更新、删除 App automations / heartbeat |
+| `codex_app.read_thread_terminal` | 读取当前 Codex desktop thread 的 terminal 输出 |
+| `codex_app.load_workspace_dependencies` | 定位 App 打包的 Node/Python/文档处理依赖 |
+
+注意：这里的 `tools[]` 不是本轮实际执行工具的全集。实际执行的 `exec_command`、`write_stdin`、`web_search` 以 `function_call` / `web_search_call` item 出现在 output/input event log 中。详见 [（五）](Codex-App-Context-5)。
+
+---
+
+## 6. Response output：不是一个字符串
+
+Turn 1 的 `response.body.output` 有 9 个 items：
+
+| 顺序 | type | 说明 |
+|------|------|------|
+| 1 | `reasoning` | 加密 reasoning |
+| 2 | `message` | 给用户可见的中文说明 |
+| 3 | `reasoning` | 加密 reasoning |
+| 4 | `web_search_call` | 搜索外部资料 |
+| 5 | `reasoning` | 加密 reasoning |
+| 6-9 | `function_call(exec_command)` | 并行读取仓库与 Git 信息 |
+
+因此，阅读 Codex App trace 时不要只看最终 assistant text。真正的工作发生在 `function_call` 和下一轮 `function_call_output` 之间。
+
+---
+
+## 7. 可观测事实 vs 推断
 
 | 结论 | 来源 | 可信度 |
 |------|------|--------|
-| Codex App 会写入本地 JSONL transcript | `~/.codex/sessions` 真实文件 | ✅ 确定 |
-| `codexapp` 模式不会启动网络代理 | `upstream_base_url=codex-app://sessions`、README / support matrix | ✅ 确定 |
-| transcript row 能重建 Responses-style trace | `CODEX_APP_TRANSCRIPT` records | ✅ 确定 |
-| `session_meta.base_instructions` 是运行时基础指令来源之一 | transcript 直接包含 | ✅ 确定 |
-| App 内部如何调度 UI store / worker | transcript 不暴露源码级实现 | ❓ 未知 |
+| Codex App transcript 可重建为 `response.create` shape | raw JSONL / viewer | ✅ 确定 |
+| `instructions` 来自 session-level base instructions | record body 直接可见 | ✅ 确定 |
+| `input[]` 是 typed event log，不是普通 chat messages | 7 turns input item 分布 | ✅ 确定 |
+| `tools[]` 包含 App dynamic tools | Turn 1-7 tools 数组 | ✅ 确定 |
+| raw network request 是否同样长这样 | 本 trace 不是 CDP raw capture，不能直接确认 | ⚠️ 需 CDP |
 
 ---
 
@@ -173,4 +162,4 @@ Dashboard / HTML viewer
 
 上一页：[系列索引](Codex-App-Context-Index)
 
-下一篇：[（二）Responses Typed Input](Codex-App-Context-2)
+下一篇：[（二）Agent Loop 与工具回填](Codex-App-Context-2)

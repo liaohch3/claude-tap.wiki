@@ -1,191 +1,166 @@
-# Codex App 工作机制（二）：Responses Typed Input
+# Codex App 工作机制（二）：Agent Loop 与工具回填
 
-> 本文解释 Codex App transcript 被重建成 Responses-style trace 后，一次请求里模型看到的结构。
-> 数据来源：`transport=codex-app-transcript` 的真实导入记录，以及 `claude_tap.codex_app_transcript` 的归一化逻辑。
+> 本文基于同一份 Codex App trace 拆解本地 agent loop：模型输出 `function_call`，Codex App runtime 执行工具，再把 `function_call_output` 写回下一轮 input。
+> 数据来源：Turn 1-7 的 `response.body.output` 与下一轮 `request.body.input`。
 >
 > **系列目录**：
-> - [（一）本地 Transcript 与运行时日志](Codex-App-Context-1)
-> - **（二）Responses Typed Input** ← 本文
-> - [（三）Agent Loop 与工具调用](Codex-App-Context-3)
-> - [（四）上下文续接、压缩与 Token](Codex-App-Context-4)
-> - [（五）Instructions、Skills、Memory 与线程](Codex-App-Context-5)
-> - [（六）CDP WebSocket 旁路证据](Codex-App-Context-6)
-> - [（七）用 claude-tap 复盘 Codex App](Codex-App-Context-7)
+> - [（一）请求结构全解](Codex-App-Context-1)
+> - **（二）Agent Loop 与工具回填** ← 本文
+> - [（三）本地 Transcript 导入机制](Codex-App-Context-3)
+> - [（四）上下文增长、Token 与 Cache](Codex-App-Context-4)
+> - [（五）Tools 与 App 动态能力](Codex-App-Context-5)
+> - [（六）Instructions 与运行时规则](Codex-App-Context-6)
+> - [（七）Task、线程与后台能力](Codex-App-Context-7)
+> - [（八）CDP 旁路与 WebSocket 证据](Codex-App-Context-8)
+> - [（九）复盘方法与 Known Gaps](Codex-App-Context-9)
 
 ---
 
 ## 一句话总结
 
-Codex App 的上下文不是普通 `messages` 数组，而是 OpenAI Responses 风格的 typed input event log：用户消息、developer 指令、assistant 输出、reasoning 状态、工具调用、工具结果和搜索事件都以不同 item type 进入同一条时间线。
+Codex App 的 loop 不是“assistant 回复一句话就结束”。一轮 response 可以同时包含 `reasoning`、`message`、`web_search_call`、多个 `function_call`；本地 runtime 执行后，下一轮 input 会出现对应的 `function_call_output`。
 
 ---
 
-## 1. 一条重建后的请求长什么样
+## 1. Agent Loop 形态
 
-`claude-tap` 会把 transcript flush 成这样的请求体：
+```text
+request.body.input[]          ← 历史 typed event log
+        ↓
+model output:
+  reasoning
+  message(role=assistant)
+  function_call(...)
+        ↓
+Codex App local runtime
+        ↓
+function_call_output(...)
+        ↓
+下一轮 request.body.input[]
+```
+
+和 Claude Code 的 `stop_reason=tool_use/end_turn` 不同，Codex App transcript 的关键观察点是 output item 类型：只要 output 里有 `function_call`，客户端就要执行本地工具并回填结果。
+
+---
+
+## 2. Turn 4：同轮 web_search + exec_command
+
+Turn 4 的 output 在 viewer 中显示为多个 `tool_use`（Responses `function_call` 的通用展示名）：
+
+![Codex App tool use output](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/codex-app-context/codex-app-tool-use-output.png)
+
+raw output item 摘要：
+
+| 顺序 | type | name | 说明 |
+|------|------|------|------|
+| 1 | `reasoning` | - | 加密 reasoning |
+| 2 | `web_search_call` | - | open page |
+| 3 | `reasoning` | - | 加密 reasoning |
+| 4 | `web_search_call` | - | search query |
+| 5 | `reasoning` | - | 加密 reasoning |
+| 6 | `message` | - | 给用户说明实时热度 |
+| 7 | `function_call` | `exec_command` | `gh repo view ...` |
+
+这说明模型可以在同一轮里先使用内置搜索，再要求本地 shell 工具继续补证据。
+
+---
+
+## 3. 下一轮 input：tool_result 回填
+
+同一个 Turn 4 的 `request.body.input` 中，已经包含前面轮次的工具结果。viewer 归一化后显示为 `role=tool` + `tool_result`：
+
+![Codex App tool result input](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/codex-app-context/codex-app-tool-result-input.png)
+
+关键字段：
 
 ```json
 {
-  "type": "response.create",
-  "model": "gpt-5.5",
-  "instructions": "You are Codex...",
-  "input": [
-    {"type": "message", "role": "developer", "content": [...]},
-    {"type": "message", "role": "user", "content": [...]},
-    {"type": "message", "role": "assistant", "content": [...]},
-    {"type": "function_call", "name": "exec_command", "call_id": "..."},
-    {"type": "function_call_output", "call_id": "...", "output": "..."}
-  ],
-  "tools": [
-    {"type": "function", "name": "codex_app.read_thread_terminal", "parameters": {...}}
-  ],
-  "metadata": {
-    "codex_app_session_id": "...",
-    "codex_app_source": "vscode",
-    "cwd": "/path/to/workspace"
-  }
+  "role": "tool",
+  "content": [
+    {
+      "type": "tool_result",
+      "tool_use_id": "call_...",
+      "content": "Chunk ID: ...\\nWall time: ...\\nOutput: ..."
+    }
+  ]
 }
 ```
 
-对应响应体：
+raw transcript 中对应的是 Responses item：
 
 ```json
 {
-  "object": "response",
-  "status": "completed",
-  "model": "gpt-5.5",
-  "output": [
-    {"type": "reasoning", "summary": []},
-    {"type": "message", "role": "assistant", "content": [...]},
-    {"type": "function_call", "name": "exec_command", "call_id": "..."}
-  ],
-  "usage": {
-    "input_tokens": 73495,
-    "cache_read_input_tokens": 73088,
-    "output_tokens": 297,
-    "reasoning_output_tokens": 151
-  }
+  "type": "function_call_output",
+  "call_id": "call_...",
+  "output": "..."
 }
 ```
 
-这不是随便包装。它保留了 Codex App transcript 的核心因果关系：哪些 item 是本轮输入，哪些 item 是模型本轮输出，哪些工具结果会进入下一轮输入。
+viewer 统一多 agent 语义时把它展示为 Claude-style `tool_result`，但 `call_id/tool_use_id` 的配对关系仍保留。
 
 ---
 
-## 2. input item 类型
+## 4. 并行工具调用
 
-在真实 Codex App transcript 中，常见 input item 类型如下：
+本 trace 的 Turn 1 output 末尾连续出现 4 个 `function_call(exec_command)`：
 
-| item type | role / 字段 | 作用 |
-|-----------|-------------|------|
-| `message` | `developer` | 仓库规则、系统补充、运行时策略 |
-| `message` | `user` | 用户输入、图片、文件上下文 |
-| `message` | `assistant` | 之前可见给用户的回复 |
-| `reasoning` | `summary` / `encrypted_content` | 模型推理状态或摘要；明文不一定可读 |
-| `function_call` | `name`、`call_id`、`arguments` | 上一轮模型要求执行的本地工具 |
-| `function_call_output` | `call_id`、`output` | 本地工具结果，按 call_id 配对 |
-| `web_search_call` | search metadata | 搜索工具调用痕迹 |
-| `tool_search_call` / `tool_search_output` | tool discovery | 延迟工具发现和加载 |
+| call | 命令目的 |
+|------|----------|
+| `pwd && rg --files ...` | 扫描仓库 README / package 文件 |
+| `git remote -v` | 确认远端 |
+| `sed -n '1,240p' README.md` | 读取根 README |
+| `sed -n '1,220p' package.json` | 读取 package 元数据 |
 
-重要的是：`function_call` 和 `function_call_output` 都会成为后续上下文的一部分。模型不是只记得“我说了什么”，还会看到“我调用了什么工具、工具返回了什么”。
+下一轮 input 中会看到这些调用的 `function_call` 和 `function_call_output`。这就是 Codex App 的并行执行痕迹：同一轮模型提出多个工具请求，本地 runtime 执行并在后续上下文里回填。
 
 ---
 
-## 3. history_input 如何增长
+## 5. 长运行命令与 `write_stdin`
 
-`claude-tap` 的 transcript parser 使用一个简单但很关键的状态机：
-
-```text
-developer/user message  -> 放入 history_input
-assistant/reasoning/call -> 放入 current_output
-call_output             -> 暂存 pending_tool_results
-token_count / 新 turn    -> flush 成一条 Responses record
-
-flush 后：
-history_input += current_output
-history_input += pending_tool_results
-```
-
-所以每一轮导入记录都像一次 Responses 请求：请求体里的 `input` 是此前已经发生的事件，响应体里的 `output` 是本轮新产生的事件。下一轮再把这些 output 和工具结果回填进去。
-
----
-
-## 4. 为什么这比普通聊天记录更重要
-
-如果只看 UI，你可能只看到：
-
-```text
-我会先检查仓库状态。
-```
-
-但 trace 里同一轮可能是：
-
-```text
-reasoning
-message(role=assistant)
-function_call(name=exec_command)
-function_call(name=exec_command)
-```
-
-下一轮输入里又出现：
-
-```text
-function_call_output(call_id=...)
-function_call_output(call_id=...)
-```
-
-因此，阅读 Codex App 运行时必须优先看 typed item，而不是只看 assistant text。真正决定下一步行为的是整个 event log。
-
----
-
-## 5. tools 字段与 dynamic_tools
-
-`session_meta.dynamic_tools` 会被归一化为 Responses 风格的 function tool schema：
+Turn 5 output 只有：
 
 ```json
 {
-  "type": "function",
-  "name": "codex_app.read_thread_terminal",
-  "description": "...",
-  "parameters": {"type": "object"}
+  "type": "function_call",
+  "name": "write_stdin",
+  "arguments": "{\"session_id\":22122,\"chars\":\"\",...}"
 }
 ```
 
-命名规则：
-
-```text
-namespace + "." + name
-```
-
-例如：
-
-```text
-codex_app.automation_update
-codex_app.read_thread_terminal
-codex_app.load_workspace_dependencies
-codex_app.create_thread
-codex_app.read_thread
-codex_app.send_message_to_thread
-```
-
-这些是 App 注入的动态能力。普通运行时工具（例如 `exec_command`、`write_stdin`）也会以 `function_call` item 出现在 transcript 中，但未必都来自 `session_meta.dynamic_tools` 这一字段。
+这通常表示前面有一个仍在运行的 terminal session，本轮只是轮询 / 继续读取输出。Codex App 不需要重新发起命令，而是向现有 session 写入 stdin 或空字符串 poll。
 
 ---
 
-## 6. 可观测事实 vs 推断
+## 6. 本 trace 的 loop 统计
+
+| 指标 | 数量 |
+|------|-----:|
+| output `function_call(exec_command)` | 12 |
+| output `function_call(write_stdin)` | 1 |
+| input `function_call_output` | 61 |
+| input `function_call(exec_command)` | 59 |
+| input `function_call(write_stdin)` | 2 |
+| output `web_search_call` | 3 |
+| input `web_search_call` | 12 |
+
+`function_call_output` 多于 output call 的原因：每个 turn 的 input 是历史累计 event log，包含此前轮次的多次工具结果；不是只包含“上一轮”。
+
+---
+
+## 7. 可观测事实 vs 推断
 
 | 结论 | 来源 | 可信度 |
 |------|------|--------|
-| transcript 可以重建 `instructions/input/tools/output/usage` | `CODEX_APP_TRANSCRIPT` record | ✅ 确定 |
-| Codex App 使用 typed item event log 表达上下文 | `response_item` 类型分布 | ✅ 确定 |
-| 工具调用结果通过 `call_id` 回填 | `function_call` / `function_call_output` | ✅ 确定 |
-| raw 网络请求是否每轮包含 `previous_response_id` | transcript 不保证暴露，需 CDP raw frame | ⚠️ 依证据而定 |
-| App 内部状态机具体类名和实现文件 | 未开源 | ❓ 未知 |
+| output 中出现 `function_call` 后，本地结果进入后续 input | Turn 1-7 typed item 链 | ✅ 确定 |
+| `call_id` / `tool_use_id` 是工具调用配对关键 | raw JSONL + viewer | ✅ 确定 |
+| 同轮可出现多个工具调用 | Turn 1、Turn 2、Turn 3 | ✅ 确定 |
+| `write_stdin` 用于继续已有 terminal session | Turn 5 output 参数 | ✅ 确定 |
+| 执行层内部是 Promise.all、队列还是 worker pool | transcript 不暴露 | ❓ 未知 |
 
 ---
 
 ## 上一篇 / 下一篇
 
-上一篇：[（一）本地 Transcript 与运行时日志](Codex-App-Context-1)
+上一篇：[（一）请求结构全解](Codex-App-Context-1)
 
-下一篇：[（三）Agent Loop 与工具调用](Codex-App-Context-3)
+下一篇：[（三）本地 Transcript 导入机制](Codex-App-Context-3)
