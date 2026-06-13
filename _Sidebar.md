@@ -19,9 +19,20 @@
 - [[（八）MCP 集成|Claude-Code-Context-8]]
 - [[（九）Agent 子代理|Claude-Code-Context-9]]
 
+**Codex App 工作机制（7 篇）**
+
+- [[系列索引|Codex-App-Context-Index]]
+- [[（一）本地 Transcript 与运行时日志|Codex-App-Context-1]]
+- [[（二）Responses Typed Input|Codex-App-Context-2]]
+- [[（三）Agent Loop 与工具调用|Codex-App-Context-3]]
+- [[（四）上下文续接、压缩与 Token|Codex-App-Context-4]]
+- [[（五）Instructions、Skills、Memory 与线程|Codex-App-Context-5]]
+- [[（六）CDP WebSocket 旁路证据|Codex-App-Context-6]]
+- [[（七）用 claude-tap 复盘 Codex App|Codex-App-Context-7]]
+
 **其他 Agent**
 
-- [[Codex 工作机制|Codex-Working-Mechanism]]
+- [[Codex CLI 工作机制|Codex-Working-Mechanism]]
 - [[Gemini 工作机制|Gemini-Working-Mechanism]]
 - [[Antigravity 工作机制|Antigravity-Working-Mechanism]]
 - [[当前支持 Agent 横向对比|Agent-Comparison]]
