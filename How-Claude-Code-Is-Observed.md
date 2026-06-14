@@ -199,7 +199,7 @@ Hermes Agent 使用 Python 编写，但其服务启动机制具有很强的逃�
     在 `claude-tap` 拉起子进程的瞬间，我们通过代码拦截了用户的启动参数。一旦检测到 `gateway start` 参数，我们会在管道传递前将其**自动改写为 `gateway run`**。
   * *效果*：`gateway run` 会阻止 Hermes 进程后台化，强行将其锁死在当前的终端 Shell 窗口中前台运行。这使得 Hermes 无法脱离环境变量的作用域，必须乖乖继承终端的 `HTTPS_PROXY` 设置，全部流量被完美拦截。
 
-### 🖥️ 4. Codex App：Transcript 监听与 CDP 旁路证据（桌面端特例）
+### 🖥️ 4. Codex App：Transcript 监听与自动 CDP 旁路证据（桌面端特例）
 Codex CLI 可以像普通 CLI 一样通过 `OPENAI_BASE_URL` 进入反向代理；但 **Codex App** 是桌面应用，真正的模型链路藏在 App 自己的运行时与本地 app-server 后面。`claude-tap` 并不是它的父进程，不能像拉起 CLI 那样稳定注入 `OPENAI_BASE_URL` 或 `HTTPS_PROXY`。换句话说，这里不是“改通讯录”或“设邮局”，而是读取 Codex App 自己写下来的**寄件流水账**。
 
 * **痛点 A：桌面 App 不一定经过可控代理**
@@ -215,9 +215,9 @@ Codex CLI 可以像普通 CLI 一样通过 `OPENAI_BASE_URL` 进入反向代理�
 * **解决 B：Codex App query/transcript 对应独立 dashboard 记录**
   * *痛点*：Codex App 左侧会有多个会话页。如果把所有 transcript 都塞进同一个 claude-tap session，dashboard 会看起来像“一个巨型会话吞掉了所有页面”。
   * *解决*：`claude-tap` 按 Codex App 的 query/transcript 拆分顶层 trace session：每个 Codex App 会话页会成为 dashboard 上一行独立的 `Codex App` 记录。进入详情页后，viewer 再按真实用户输入拆成 `Query` / `用户输入` 分组，方便查看同一个 Codex App 页面里的多轮追问。重启监听器后，会用 `codex_app_session_id` 查找已有行，只追加新增记录，避免重复导入。
-* **解决 C：CDP 只是旁路证据，不是代理主链路**
-  * *具体实现*：`--tap-client codexapp` 会默认尝试连接 `http://127.0.0.1:9238` 这类 Codex App debug endpoint，通过 Chrome DevTools Protocol 读取 WebSocket frame 证据。
-  * *边界*：CDP 能补充前端暴露出来的 WebSocket 证据，但它不能强制桌面 App 的模型后端走代理。raw WebSocket event 数组仍受 `--tap-store-stream-events` 控制，避免把大量调试帧无脑写入 trace。
+* **解决 C：CDP 默认自动补强，但不是代理主链路**
+  * *具体实现*：`--tap-client codexapp` 启动后会自动尝试连接 `http://127.0.0.1:9238` 这类 Codex App debug endpoint，通过 Chrome DevTools Protocol 读取 WebSocket frame 证据。用户不需要选择或额外打开 CDP；debug endpoint 不存在时会静默跳过，Transcript 导入继续工作。
+  * *边界*：CDP 是默认开启的证据补丁，不是第二套用户需要理解的 capture 模式。它能补充前端暴露出来的 WebSocket 证据，但不能强制桌面 App 的模型后端走代理。raw WebSocket event 数组仍受 `--tap-store-stream-events` 控制，避免把大量调试帧无脑写入 trace。
 
 运行方式非常简单：
 
@@ -239,13 +239,13 @@ sequenceDiagram
     participant Jsonl as 本地 JSONL Transcript (~/.codex/sessions)
     participant Tap as claude-tap codexapp listener
     participant Dashboard as claude-tap Dashboard
-    participant CDP as 可选 CDP Debug Endpoint
+    participant CDP as CDP Debug Endpoint（自动探测）
 
     CodexApp->>Jsonl: 1. 写入 session_meta / response_item / token_count
     Tap->>Jsonl: 2. 轮询并读取新增 JSONL 行
     Note over Tap: 3. 重建为 Responses 风格 trace record
     Tap->>Dashboard: 4. 写入 traces.sqlite3 并按 query 拆分 dashboard session
-    Tap-->>CDP: 5. 尝试旁路连接，补充 WebSocket 证据（可用时）
+    Tap-->>CDP: 5. 默认自动尝试连接，能连上就补充 WebSocket 证据
 ```
 
 > [!NOTE]
@@ -260,7 +260,7 @@ sequenceDiagram
 | :--- | :--- | :--- | :--- | :--- |
 | **Claude Code** | Reverse | `ANTHROPIC_BASE_URL` | 无需证书解密 (走 HTTP) | `/v1/messages` |
 | **Codex CLI** | Reverse | `OPENAI_BASE_URL` | 无需证书解密 (支持 WS) | `/v1/responses` |
-| **Codex App** | Transcript-only | `CODEX_HOME/sessions` 或 `~/.codex/sessions`；可选 CDP 旁路 | 无需 CA；不做 TLS 终结 | `codex-app://sessions` → `/v1/responses` |
+| **Codex App** | Transcript-only | `CODEX_HOME/sessions` 或 `~/.codex/sessions`；自动 CDP 旁路补强 | 无需 CA；不做 TLS 终结 | `codex-app://sessions` → `/v1/responses` |
 | **Gemini CLI** | Forward | `HTTPS_PROXY` | `NODE_EXTRA_CA_CERTS` | `/v1internal:streamGenerateContent` |
 | **Antigravity** | Forward | `HTTPS_PROXY` + `CLOUD_CODE_URL` | **macOS Login Keychain 导入** | `/v1internal:streamGenerateContent` |
 | **Hermes** | Forward | `HTTPS_PROXY` (改写为前台运行) | `SSL_CERT_FILE` | `/v1/chat/completions` |
