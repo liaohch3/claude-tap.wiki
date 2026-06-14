@@ -14,6 +14,7 @@
 5. [打通信任链：让不同语言乖乖听话](#5-打通信任链让不同语言乖乖听话)
 6. [Antigravity 与其他 Agent 的硬核特例处理](#6-antigravity-与其他-agent-的硬核特例处理)
 7. [核心机制速查表](#7-核心机制速查表)
+8. [深度思考：本地代理的信任假设与安全边界](#8-深度思考本地代理的信任假设与安全边界)
 
 ---
 
@@ -198,6 +199,58 @@ Hermes Agent 使用 Python 编写，但其服务启动机制具有很强的逃�
     在 `claude-tap` 拉起子进程的瞬间，我们通过代码拦截了用户的启动参数。一旦检测到 `gateway start` 参数，我们会在管道传递前将其**自动改写为 `gateway run`**。
   * *效果*：`gateway run` 会阻止 Hermes 进程后台化，强行将其锁死在当前的终端 Shell 窗口中前台运行。这使得 Hermes 无法脱离环境变量的作用域，必须乖乖继承终端的 `HTTPS_PROXY` 设置，全部流量被完美拦截。
 
+### 🖥️ 4. Codex App：Transcript 监听与 CDP 旁路证据（桌面端特例）
+Codex CLI 可以像普通 CLI 一样通过 `OPENAI_BASE_URL` 进入反向代理；但 **Codex App** 是桌面应用，真正的模型链路藏在 App 自己的运行时与本地 app-server 后面。`claude-tap` 并不是它的父进程，不能像拉起 CLI 那样稳定注入 `OPENAI_BASE_URL` 或 `HTTPS_PROXY`。换句话说，这里不是“改通讯录”或“设邮局”，而是读取 Codex App 自己写下来的**寄件流水账**。
+
+* **痛点 A：桌面 App 不一定经过可控代理**
+  * *细节*：Codex App 的前端、Electron/Chromium 层、后台 app-server 和模型请求链路并不完全等价于命令行进程。即使尝试给 Chromium 设置代理，也可能只能看到登录、资源、遥测等辅助流量，模型请求仍然由后端进程直接处理。
+  * *结论*：Codex App 不能承诺像 Claude Code/Codex CLI 代理模式那样 100% 捕获网络原始请求。它需要一个不同的观测入口。
+* **解决 A：本地 JSONL Transcript 作为权威来源**
+  * *具体实现*：
+    1. Codex App 会把会话事件写入 `CODEX_HOME/sessions` 或 `~/.codex/sessions` 下的 JSONL 文件。
+    2. `claude-tap --tap-client codexapp` 不启动 Codex，也不创建网络代理；它轮询这些 JSONL transcript 文件。
+    3. Importer 读取 `session_meta`、`turn_context`、`response_item`、`event_msg` 等事件，把它们重建成 viewer 熟悉的 OpenAI Responses 形态：`CODEX_APP_TRANSCRIPT /v1/responses`。
+    4. 每条记录会带上 `codex_app_session_id`，dashboard 里显示为 `Codex App`，transport 显示为 `codex-app-transcript`。
+  * *效果*：你在 viewer 里仍然能按同一套方式看 System/Developer/User 输入、Tools、Tool Call、Tool Result、模型输出、Token 用量和缓存信息。
+* **解决 B：Codex App query/transcript 对应独立 dashboard 记录**
+  * *痛点*：Codex App 左侧会有多个会话页。如果把所有 transcript 都塞进同一个 claude-tap session，dashboard 会看起来像“一个巨型会话吞掉了所有页面”。
+  * *解决*：`claude-tap` 按 Codex App 的 query/transcript 拆分顶层 trace session：每个 Codex App 会话页会成为 dashboard 上一行独立的 `Codex App` 记录。进入详情页后，viewer 再按真实用户输入拆成 `Query` / `用户输入` 分组，方便查看同一个 Codex App 页面里的多轮追问。重启监听器后，会用 `codex_app_session_id` 查找已有行，只追加新增记录，避免重复导入。
+* **解决 C：CDP 只是旁路证据，不是代理主链路**
+  * *具体实现*：`--tap-client codexapp` 会默认尝试连接 `http://127.0.0.1:9238` 这类 Codex App debug endpoint，通过 Chrome DevTools Protocol 读取 WebSocket frame 证据。
+  * *边界*：CDP 能补充前端暴露出来的 WebSocket 证据，但它不能强制桌面 App 的模型后端走代理。raw WebSocket event 数组仍受 `--tap-store-stream-events` 控制，避免把大量调试帧无脑写入 trace。
+
+运行方式非常简单：
+
+```bash
+claude-tap --tap-client codexapp
+```
+
+如果你的 Codex App 使用了自定义 home 目录：
+
+```bash
+CODEX_HOME=/path/to/codex-home claude-tap --tap-client codexapp
+```
+
+启动后打开 dashboard（默认 `http://127.0.0.1:19527`）。当你在 Codex App 新建一个会话并发送第一条用户输入后，Codex App 写入 JSONL，`claude-tap` 就会把它导入为新的 `Codex App` 行；如果浏览器已经停在面板上但没有立刻刷新，点击右上角 `R` 即可重新拉取。
+
+```mermaid
+sequenceDiagram
+    participant CodexApp as Codex App 桌面端
+    participant Jsonl as 本地 JSONL Transcript (~/.codex/sessions)
+    participant Tap as claude-tap codexapp listener
+    participant Dashboard as claude-tap Dashboard
+    participant CDP as 可选 CDP Debug Endpoint
+
+    CodexApp->>Jsonl: 1. 写入 session_meta / response_item / token_count
+    Tap->>Jsonl: 2. 轮询并读取新增 JSONL 行
+    Note over Tap: 3. 重建为 Responses 风格 trace record
+    Tap->>Dashboard: 4. 写入 traces.sqlite3 并按 query 拆分 dashboard session
+    Tap-->>CDP: 5. 尝试旁路连接，补充 WebSocket 证据（可用时）
+```
+
+> [!NOTE]
+> **Codex App 的观测边界**：Transcript import 是 `claude-tap` 的权威复盘来源；CDP 是自动补强的旁路证据。它能尽可能还原 Codex App 持久化下来的输入输出全集，但不应被描述成和反向/正向代理完全等价的网络级 100% MITM。
+
 
 ---
 
@@ -207,6 +260,7 @@ Hermes Agent 使用 Python 编写，但其服务启动机制具有很强的逃�
 | :--- | :--- | :--- | :--- | :--- |
 | **Claude Code** | Reverse | `ANTHROPIC_BASE_URL` | 无需证书解密 (走 HTTP) | `/v1/messages` |
 | **Codex CLI** | Reverse | `OPENAI_BASE_URL` | 无需证书解密 (支持 WS) | `/v1/responses` |
+| **Codex App** | Transcript-only | `CODEX_HOME/sessions` 或 `~/.codex/sessions`；可选 CDP 旁路 | 无需 CA；不做 TLS 终结 | `codex-app://sessions` → `/v1/responses` |
 | **Gemini CLI** | Forward | `HTTPS_PROXY` | `NODE_EXTRA_CA_CERTS` | `/v1internal:streamGenerateContent` |
 | **Antigravity** | Forward | `HTTPS_PROXY` + `CLOUD_CODE_URL` | **macOS Login Keychain 导入** | `/v1internal:streamGenerateContent` |
 | **Hermes** | Forward | `HTTPS_PROXY` (改写为前台运行) | `SSL_CERT_FILE` | `/v1/chat/completions` |
@@ -267,5 +321,3 @@ MIIF3jCCA0agAwIBAgIQCgEq... (Base64 编码数据)
 
 > [!IMPORTANT]
 > 理解了这套“劫持 + 终结 + 注入”的闭环设计，你就掌握了 `claude-tap` 整个项目的架构命脉。下次无论是排查抓包报错，还是新增支持一个新的 Coding Agent，你都能顺藤摸瓜，快速定位。
-
-
