@@ -56,7 +56,7 @@
 | 维度 | Codex CLI | Codex App |
 |------|-----------|-----------|
 | 捕获方式 | reverse proxy / WebSocket trace | transcript-first |
-| raw request | 可见 `/v1/responses` / WebSocket frames | transcript 重建；raw 需 CDP |
+| raw request | 可见 `/v1/responses` / WebSocket frames | transcript 导入映射；raw 需 CDP |
 | state link | `previous_response_id` 可能直接可见 | transcript 不保证暴露 |
 | compact | CLI trace 可见 `/v1/responses/compact` | App transcript 不能直接套用 |
 | 本地 UI | CLI / TUI | desktop thread / App dynamic tools |

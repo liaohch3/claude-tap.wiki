@@ -27,7 +27,7 @@
 
 **阅读约定**：
 
-- `Turn N` = claude-tap 导入后重建的一条 Responses-style record。
+- `Turn N` = claude-tap 从 Codex App transcript 导入并映射出的一条 Responses-style record。
 - `input items` = `request.body.input` 中的 typed item 数量。
 - `output items` = `response.body.output` 中的 typed item 数量。
 - `function_call` / `function_call_output` = Codex App transcript 中的工具调用和工具结果。

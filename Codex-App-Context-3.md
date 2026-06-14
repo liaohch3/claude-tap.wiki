@@ -1,6 +1,6 @@
 # Codex App 工作机制（三）：本地 Transcript 导入机制
 
-> 本文解释 claude-tap 为什么能在不代理 Codex App 网络请求的情况下复盘运行时：Codex App 会把会话写成本地 JSONL，claude-tap 读取并重建 Responses-style records。
+> 本文解释 claude-tap 为什么能在不代理 Codex App 网络请求的情况下复盘运行时：Codex App 会把会话写成本地 JSONL，claude-tap 读取这些 transcript 事件，并映射成 viewer 可读的 Responses-style records。
 > 数据来源：`claude_tap.codex_app_transcript` 导入逻辑与主 trace 的 metadata。
 >
 > **系列目录**：
@@ -109,7 +109,7 @@ metadata 图显示导入后的统一形状：
 
 ## 6. 与普通 JSONL trace 的差异
 
-传统 claude-tap proxy trace 一条 record 就是真实请求/响应；Codex App transcript import 是“重建”：
+传统 claude-tap proxy trace 一条 record 就是真实请求/响应；Codex App transcript import 是“导入并映射”：
 
 | 维度 | Proxy trace | Codex App transcript |
 |------|-------------|----------------------|

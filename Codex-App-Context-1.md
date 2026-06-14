@@ -3,7 +3,7 @@
 > 本文基于真实 Codex App transcript 导入后的 7 条 Responses-style records，拆解 Codex App 每轮请求的完整结构。
 > 数据来源：claude-tap SQLite session `2f6f1ceb-0e84-4eaf-8103-79361a0892f3`，Codex App `0.133.0-alpha.1`，`transport=codex-app-transcript`。
 >
-> **重要边界**：本 trace 是本地 transcript import，不是 CDP raw WebSocket capture。本文能确定的是“claude-tap 从 Codex App 本地 JSONL 重建出的 Responses-style record 长什么样”；raw 网络 frame 是否完全同构，需要 [（八）CDP 旁路与 WebSocket 证据](Codex-App-Context-8) 里的证据链。
+> **重要边界**：本 trace 是本地 transcript import，不是 CDP raw WebSocket capture。本文能确定的是“claude-tap 如何把 Codex App 本地 JSONL 导入并映射成 Responses-style record”；raw 网络 frame 是否完全同构，需要 [（八）CDP 旁路与 WebSocket 证据](Codex-App-Context-8) 里的证据链。
 >
 > **系列目录**（[索引页](Codex-App-Context-Index)）：
 > - **（一）请求结构全解** ← 本文
@@ -20,7 +20,7 @@
 
 ## 一句话总结
 
-Codex App 不是 Claude Code 那种 `system[] + tools[] + messages[]` 请求。它在 claude-tap 里被重建成 OpenAI Responses 风格：
+Codex App 不是 Claude Code 那种 `system[] + tools[] + messages[]` 请求。claude-tap 也不是把 raw 请求打乱重排；它是读取 Codex App 写在本地 transcript 里的事件，再把这些事件映射成 OpenAI Responses 风格，方便统一展示和分析：
 
 ```text
 request.body.instructions  ← base instructions，一整段字符串
@@ -32,6 +32,18 @@ response.body.usage        ← input/cache/output/reasoning token
 ```
 
 最关键的差异是：**Codex App 的上下文主轴不是 messages 对话数组，而是 typed input event log**。工具调用、工具结果、reasoning 状态、assistant 可见回复都会变成下一轮 input 的一部分。
+
+这里的“映射”可以理解成一张对照表：
+
+| Codex App transcript 里的事实 | claude-tap viewer 里的统一字段 |
+|-------------------------------|--------------------------------|
+| `session_meta.base_instructions` | `request.body.instructions` |
+| developer/user `response_item(message)` | `request.body.input[]` 里的 `message` |
+| assistant/reasoning/tool call `response_item` | `response.body.output[]` |
+| `function_call_output` | 下一轮 `request.body.input[]` 里的工具结果 |
+| `event_msg(token_count)` | `response.body.usage` |
+
+所以它不是“还原出原始网络请求”，也不是“修改 Codex App 的真实运行”。它更像把 Codex App 的本地运行日志翻译成 claude-tap 已经会展示的 Responses 结构。
 
 ---
 
@@ -676,7 +688,7 @@ Turn 1 已经有 4,992 cached input tokens，说明即使是这个 session 的�
 
 | 结论 | 来源 | 可信度 |
 |------|------|--------|
-| Codex App transcript 可重建为 `response.create` shape | Turn 1-7 raw JSONL / viewer | ✅ 确定 |
+| Codex App transcript 可导入并映射为 `response.create` shape | Turn 1-7 raw JSONL / viewer | ✅ 确定 |
 | Turn 1 `instructions` 是 21,459 chars 的单字符串 | `request.body.instructions` | ✅ 确定 |
 | Turn 1 developer message 有 7 个 `input_text` blocks | `request.body.input[0]` | ✅ 确定 |
 | AGENTS.md / environment_context 以 user-role context 进入 input | `request.body.input[1]` | ✅ 确定 |
