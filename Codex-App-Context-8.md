@@ -1,7 +1,8 @@
 # Codex App 工作机制（八）：CDP 旁路与 WebSocket 证据
 
-> 本文解释 Codex App 的旁路观测面：当桌面 App 暴露 Chrome DevTools Protocol debug endpoint 时，claude-tap 会自动尝试记录 WebSocket frame。
-> 本系列主 trace 是 transcript import，没有 CDP raw frame；本篇区分“已观测的 transcript 事实”和“自动 CDP enrichment 可补充的网络事实”。
+> 本文讲 Codex App 的第二条观察路径：CDP WebSocket capture。
+>
+> 主线仍然是 transcript-first。CDP 只负责在可用时补 raw network 证据，不是另一个用户模式，也不是 proxy。
 >
 > **系列目录**：
 > - [（一）请求结构全解](Codex-App-Context-1)
@@ -18,122 +19,324 @@
 
 ## 一句话总结
 
-CDP capture 是旁路观察，不是代理。claude-tap 在 `--tap-client codexapp` 下会自动尝试连接 Codex App debug target，监听 `Network.webSocket*` 事件，把 request frame 和 response events 重建成 websocket trace；如果 CDP 不可用，Codex App 分析仍以本地 transcript 为主。
+`--tap-client codexapp` 会做两件事：
+
+```text
+主路径：读取 ~/.codex/sessions/**/*.jsonl
+旁路：自动尝试连接 Codex App CDP endpoint，监听 WebSocket frame
+```
+
+CDP 成功时，会生成：
+
+```text
+transport = websocket
+request.method = WEBSOCKET
+capture.source = codexapp-cdp
+```
+
+CDP 失败时，transcript 分析仍然可用。
 
 ---
 
 ## 1. 为什么需要 CDP
 
-本系列主 trace 的 metadata 明确显示它不是 CDP record：
+transcript 能回答运行时问题：
 
-![Codex App transport metadata](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/codex-app-context/codex-app-transport-metadata.png)
+| transcript 能回答 | 例子 |
+|-------------------|------|
+| 模型看到什么 input | `request.body.input[]` |
+| 模型输出什么 action | `response.body.output[]` |
+| 工具结果怎么回填 | `function_call_output` |
+| token/cache 怎么算 | `response.body.usage` |
 
-这能证明：
+但 transcript 不能直接证明 raw network：
 
-| 能证明 | 不能证明 |
-|--------|----------|
-| Codex App transcript 被导入成 `/v1/responses` 形状 | raw network 一定就是这个 body |
-| model/input/tools/output/usage 的运行时日志形态 | WebSocket handshake headers |
-| 工具调用链和 token 使用 | raw stream events / response.completed |
+| raw network 问题 | 需要 CDP |
+|------------------|---------|
+| WebSocket handshake headers | 是 |
+| 客户端发出的原始 `response.create` frame | 是 |
+| 服务端 stream event 顺序 | 是 |
+| `response.completed` 原始事件 | 是 |
 
-要证明 raw 网络层，就需要 CDP。
+所以 CDP 是补证据，不是替代 transcript。
 
 ---
 
-## 2. CDP 自动 enrichment 入口
+## 2. 默认 endpoint
 
-claude-tap 的 Codex App CDP 默认 endpoint：
+默认尝试：
 
 ```text
 http://127.0.0.1:9238
 ```
 
-连接流程：
+也有隐藏参数可指定：
 
-```text
-GET /json/list 或 /json
-  ↓
-选择 Codex App webview/page target
-  ↓
-CDP WebSocket
-  ↓
-Network.enable
-  ↓
-Network.webSocket* events
+```bash
+claude-tap --tap-client codexapp --tap-codexapp-cdp-endpoint http://127.0.0.1:9238
 ```
 
-target 选择优先级：
+但正常用户不需要选“CDP 模式”。它会自动尝试。
 
-| target | 处理 |
-|--------|------|
-| `app` / `webview` | 高优先级 |
+旧的显式开关已经移除：
+
+```text
+--tap-codexapp-cdp-capture was removed;
+Codex App CDP enrichment runs automatically with --tap-client codexapp
+```
+
+---
+
+## 3. target 选择
+
+CDP endpoint 会返回多个 target。claude-tap 会选择最像 Codex App 的页面或 webview。
+
+优先级大致是：
+
+| target type | 处理 |
+|-------------|------|
+| `app` | 高优先级 |
+| `webview` | 高优先级 |
 | `page` | 可用 |
 | `iframe` | 低优先级 |
-| `background_page` / `service_worker` | 排除 |
+| `background_page` | 排除 |
+| `service_worker` | 排除 |
 | DevTools 页面 | 排除 |
 
----
+URL/title 中含 `codex`、`localhost`、`127.0.0.1`、`file://` 会加分。
 
-## 3. 监听的 Network 事件
-
-| CDP method | 作用 |
-|------------|------|
-| `Network.webSocketCreated` | 创建 socket state |
-| `Network.webSocketWillSendHandshakeRequest` | 记录 request headers |
-| `Network.webSocketHandshakeResponseReceived` | 记录 status / response headers |
-| `Network.webSocketFrameSent` | 保存客户端 JSON frame |
-| `Network.webSocketFrameReceived` | 保存服务端 event |
-| `Network.webSocketClosed` | flush 未完成 response |
-
-客户端 frame 中如果出现 `type=response.create`、`model` 或 `input`，就会被当作 Responses request 候选。服务端 event 通过 response id 分桶，遇到 `response.completed` / `response.done` flush。
-
----
-
-## 4. CDP record 形态
-
-CDP capture 生成的 record 与 transcript import 不同：
-
-| 字段 | transcript import | CDP WebSocket capture |
-|------|-------------------|-----------------------|
-| `transport` | `codex-app-transcript` | `websocket` |
-| `request.method` | `CODEX_APP_TRANSCRIPT` | `WEBSOCKET` |
-| `upstream_base_url` | `codex-app://sessions` | `https://...` / `wss://...` 重建 |
-| `capture.source` | 无或 transcript | `codexapp-cdp` |
-| headers | session id / version | handshake headers（脱敏） |
-| stream events | transcript rows | raw WebSocket events（可选保存） |
-
-CDP 记录会使用通用 header 过滤，避免把 Authorization / Cookie 写入证据。
-
----
-
-## 5. 为什么不是 proxy
-
-| 方案 | 定位 |
-|------|------|
-| transcript import | 主证据，稳定低侵入 |
-| CDP capture | 旁路 raw network 证据 |
-| reverse proxy | 只有客户端支持 base URL override 时才自然 |
-| forward proxy | 成本更高，需要桌面 App TLS/系统代理配合 |
-
-因此 Codex App 支持的设计原则是：
+这一步的目的很简单：
 
 ```text
-transcript-first
-automatic CDP enrichment when available
-proxy only if evidence proves transcript + CDP insufficient
+不要连到 DevTools 自己
+不要连到后台 worker
+尽量连到 Codex App 的 webview/page
 ```
 
 ---
 
-## 6. 可观测事实 vs 推断
+## 4. 监听哪些 Network 事件
 
-| 结论 | 来源 | 可信度 |
-|------|------|--------|
-| 主 trace 不是 CDP capture | metadata: `codex-app-transcript` | ✅ 确定 |
-| CDP capture 可记录 WebSocket Network events | claude-tap CDP implementation | ✅ 确定 |
-| CDP headers 必须脱敏 | implementation / tests | ✅ 确定 |
-| 没有 CDP 就无法分析 Codex App | 不成立，transcript 可分析运行时 | ✅ 确定 |
-| 本主 trace 可证明 raw WebSocket body | 不成立 | ✅ 确定 |
+连接上 CDP WebSocket 后，claude-tap 发送：
+
+```json
+{
+  "method": "Network.enable"
+}
+```
+
+然后监听：
+
+| CDP method | 用途 |
+|------------|------|
+| `Network.webSocketCreated` | 创建 socket state |
+| `Network.webSocketWillSendHandshakeRequest` | 保存 request headers |
+| `Network.webSocketHandshakeResponseReceived` | 保存 response status / headers |
+| `Network.webSocketFrameSent` | 收集客户端 frame |
+| `Network.webSocketFrameReceived` | 收集服务端 event |
+| `Network.webSocketClosed` | socket 关闭时 flush 未完成 response |
+
+frame 不是直接整条写出。它会先按 socket 和 response id 聚合。
+
+---
+
+## 5. request frame 怎么识别
+
+客户端发出的 WebSocket frame 如果是 JSON，并且满足任一条件，就被认为可能是 Responses request：
+
+```text
+type == "response.create"
+或包含 model
+或包含 input
+```
+
+这些 request frame 会进入 pending queue。
+
+当服务端后续出现某个 response id 时，recorder 会把 pending request 和该 response 绑定起来。
+
+简化版：
+
+```text
+FrameSent(response.create)
+  → pending_request_messages.push(...)
+
+FrameReceived(response.created / response.completed)
+  → 找 response.id
+  → 绑定一个 pending request
+  → 持续收集 response events
+```
+
+---
+
+## 6. response event 怎么 flush
+
+服务端 event 按 response id 分桶：
+
+```text
+response_events[response_id].append(event)
+```
+
+遇到下面任一事件就 flush：
+
+```text
+response.completed
+response.done
+```
+
+如果 socket 先关闭，也会 flush，并写上错误：
+
+```text
+CDP websocket closed before response.completed
+```
+
+这能保留半截网络证据，适合排查断线或 App 中断。
+
+---
+
+## 7. CDP record 形状
+
+CDP capture 生成的是 websocket record：
+
+```json
+{
+  "transport": "websocket",
+  "request": {
+    "method": "WEBSOCKET",
+    "path": "/backend-api/codex/responses",
+    "headers": {},
+    "body": {
+      "type": "response.create",
+      "model": "gpt-5.5",
+      "input": []
+    }
+  },
+  "response": {
+    "status": 101,
+    "body": {
+      "id": "resp_...",
+      "output": [],
+      "usage": {}
+    }
+  },
+  "capture": {
+    "source": "codexapp-cdp",
+    "cdp_request_id": "..."
+  }
+}
+```
+
+和 transcript record 对比：
+
+| 字段 | transcript import | CDP capture |
+|------|-------------------|-------------|
+| `transport` | `codex-app-transcript` | `websocket` |
+| `request.method` | `CODEX_APP_TRANSCRIPT` | `WEBSOCKET` |
+| `upstream_base_url` | `codex-app://sessions` | `https://...` |
+| `capture.source` | 通常没有或 transcript metadata | `codexapp-cdp` |
+| headers | session id / version | WebSocket handshake headers（脱敏） |
+| body | transcript 映射 | raw frame 重建 |
+
+---
+
+## 8. headers 和 raw events
+
+CDP record 会经过 header 过滤。
+
+敏感 header 会被脱敏，例如：
+
+```text
+Authorization: Bearer secre...
+Cookie: ...
+```
+
+默认不保存完整 raw WebSocket events。
+
+如果开启：
+
+```bash
+--tap-store-stream-events
+```
+
+record 里会多出：
+
+```text
+request.ws_events
+response.ws_events
+```
+
+这适合调试 stream event 顺序，但不适合默认打开。
+
+---
+
+## 9. 为什么 CDP 不是 proxy
+
+proxy 是“让客户端把请求发到 claude-tap”。
+
+CDP 是“旁路看 Chromium/WebView 已经发出去的 WebSocket frame”。
+
+对比：
+
+| 方案 | 是否接管请求 | 是否需要 App 配合 base URL/proxy | 用途 |
+|------|--------------|----------------------------------|------|
+| transcript import | 否 | 否 | 稳定复盘运行时 |
+| CDP capture | 否 | 需要 debug endpoint 可达 | 补 raw WebSocket 证据 |
+| reverse proxy | 是 | 需要 base URL override | 捕获真实 HTTP 请求 |
+| forward proxy | 是 | 需要系统代理/TLS 信任 | 捕获不能改 base URL 的客户端 |
+
+Codex App 当前设计：
+
+```text
+transcript first
+CDP automatic best-effort
+proxy 不作为默认路线
+```
+
+---
+
+## 10. 读 CDP 证据的顺序
+
+如果你在 dashboard 里看到 Codex App websocket record，按这个顺序读：
+
+1. 看 `transport=websocket`。
+2. 看 `capture.source=codexapp-cdp`。
+3. 看 `request.method=WEBSOCKET`。
+4. 看 `request.path`，确认是不是 Codex/Responses endpoint。
+5. 看 `request.body.type=response.create`。
+6. 看 `response.body` 和 `usage`。
+7. 如果有 `ws_events`，再读 stream event 顺序。
+
+如果只有 `codex-app-transcript`，就不要写 raw WebSocket 结论。
+
+---
+
+## 11. 本主 trace 的边界
+
+本系列主 trace 是 transcript：
+
+```text
+transport = codex-app-transcript
+method = CODEX_APP_TRANSCRIPT
+```
+
+它能支撑第 1–7 章的运行时分析。
+
+但它不支撑：
+
+```text
+raw WebSocket body 一定长这样
+真实 upstream URL 一定是什么
+handshake headers 是什么
+stream event 顺序是什么
+```
+
+这些都要 CDP record。
+
+一句话：
+
+```text
+Transcript 讲“App 运行时留下了什么”。
+CDP 讲“WebSocket 网络层实际传了什么”。
+```
 
 ---
 
@@ -142,3 +345,5 @@ proxy only if evidence proves transcript + CDP insufficient
 上一篇：[（七）Task、线程与后台能力](Codex-App-Context-7)
 
 下一篇：[（九）复盘方法与 Known Gaps](Codex-App-Context-9)
+
+回到 [系列索引](Codex-App-Context-Index)。
