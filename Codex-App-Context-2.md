@@ -317,6 +317,10 @@ request.body.input[] length: 3 → 5,977
 response.body.output[] length: 1 → 9
 ```
 
+截图里是 **Turn 64** 的 response JSON，能直接看到 `usage.input_tokens`、`usage.cache_read_input_tokens`、`usage.output_tokens` 和 `usage.reasoning_output_tokens`。
+
+![Codex App Turn 64 usage](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/codex-app-context/codex-app-viewer-turn64-usage.png)
+
 前 12 轮和最后一轮能看出趋势：
 
 | turn | input items | output items | input tokens | cache read | reasoning tokens |
