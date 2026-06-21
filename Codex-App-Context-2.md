@@ -1,9 +1,10 @@
 # Codex App 工作机制（二）：Agent Loop 与工具回填
 
-> 本文基于 claude-tap 捕获的真实 Codex App transcript session `4eee2871-96c7-49fe-bf69-30eea486b606`，拆解 Codex App 的运行时 loop、工具调用回填、partial record、长命令轮询和 cache 行为。
+> 本文用 claude-tap 捕获的 Codex App transcript session `4eee2871-96c7-49fe-bf69-30eea486b606`，说明 Codex App 一轮怎么跑、工具结果怎么回填、为什么会有 partial record，以及长命令和 cache 在 trace 里怎么看。
+>
 > 参考对象：[Claude Code 工作机制（二）：Agent Loop 与运行时机制](Claude-Code-Context-2)。
 >
-> **证据边界**：本 session 是 `transport=codex-app-transcript`，不是 CDP raw WebSocket capture。因此本文确认的是“Codex App 本地 transcript 被 claude-tap 导入并映射后的运行时事实”，不把它写成 raw network frame 结论。
+> 本篇讲 transcript 视角。CDP / WebSocket 旁路放到 [（八）CDP 旁路与 WebSocket 证据](Codex-App-Context-8)。
 >
 > **系列目录**：
 > - [（一）请求结构全解](Codex-App-Context-1)
@@ -20,165 +21,130 @@
 
 ## 一句话总结
 
-Claude Code 的 loop 主要看 `stop_reason=tool_use/end_turn`；Codex App transcript 里没有这个 Anthropic 字段。Codex App 的 loop 要看 `response.body.output[]` 里是否出现 `function_call`、`custom_tool_call`、`web_search_call` 等行动 item，以及下一轮 `request.body.input[]` 是否出现对应的 `function_call_output` / `custom_tool_call_output`。
+Claude Code 的主循环看 `stop_reason=tool_use/end_turn`。
 
-可以用一句话概括：
-
-```text
-模型输出 typed output item
-  → Codex App runtime 执行本地工具 / 内置工具
-  → transcript 写入 *_call_output
-  → claude-tap flush 成下一条 Responses-style record
-  → 下一轮 input 带着完整历史继续推理
-```
-
-这不是“assistant 说完一句话就停”。同一轮 output 可以同时包含：
+Codex App transcript 里没有这个 Anthropic 字段。Codex App 要看 `response.body.output[]`：
 
 ```text
-reasoning
-message(role=assistant, phase=commentary/final_answer)
-function_call(exec_command / write_stdin / js / ...)
-custom_tool_call
-web_search_call
-tool_search_call
+output[] 里出现 function_call
+  → Codex App runtime 执行本地工具
+  → 工具结果写成 function_call_output
+  → 下一轮 request.body.input[] 带着结果继续
 ```
+
+所以 Codex App 的上下文主轴不是 `messages[]`，而是 `input[]` 这条 typed event log。
+
+![Codex App viewer 总览](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/codex-app-context/codex-app-viewer-overview.png)
 
 ---
 
-## 0. 本文主 trace
-
-本文使用的主 trace 是：
+## 0. 主 trace
 
 | 字段 | 值 |
 |------|----|
 | claude-tap session | `4eee2871-96c7-49fe-bf69-30eea486b606` |
 | Codex App session | `019e9fb9-c83a-75a0-844b-ed79fe506947` |
-| client/proxy_mode | `codexapp` / `transcript` |
+| client / proxy_mode | `codexapp` / `transcript` |
 | transport | `codex-app-transcript` |
 | Codex version | `0.137.0-alpha.4` |
 | model | `gpt-5.5` |
 | cwd | `/Users/youngcan/claude-tap` |
-| records | 2,653 imported records |
-| completed / partial | 2,166 completed / 487 in-progress partial |
+| records | 2,653 |
+| completed / partial | 2,166 / 487 |
 | first user ask | “基于master新建一个分支和pr 让claude-tap 实现能够监听codexapp” |
 
-为什么这个 trace 适合讲 Agent Loop：
-
-1. 它不是玩具会话，而是一次真实开发任务：新增 Codex App transcript listener、补测试、跑 gate、截图、开 PR。
-2. 它覆盖了文件读取、git、测试、长运行 pytest polling、截图、浏览器/JS、PR 创建和 goal 更新等多种工具行为。
-3. 它包含 live import 的 partial records，能解释 claude-tap 观察 Codex App 时为什么会看到 `in_progress` 快照。
+这不是一个短 demo。它是一轮真实开发任务：拉分支、读仓库、改监听器、补测试、跑 gate、截图、开 PR。正好能看清 Codex App 的 agent loop。
 
 ---
 
-## 1. Codex App Loop：typed output 驱动，而不是 stop_reason 驱动
+## 1. Loop 看什么字段
 
-Claude Code（二）的核心是：
-
-```text
-POST /v1/messages
-  → response.stop_reason == tool_use
-  → 执行 tool_use
-  → tool_result 作为 user message 回填
-  → 再 POST /v1/messages
-```
-
-Codex App transcript 的观测形态不同：
+Claude Code 的循环可以简化成：
 
 ```text
-request.body.input[]                 ← 历史 typed event log
-        ↓
-response.body.output[]
-  reasoning
-  message(role=assistant)
-  function_call(...)
-  custom_tool_call(...)
-        ↓
-Codex App local runtime
-        ↓
-transcript response_item:
-  function_call_output(...)
-  custom_tool_call_output(...)
-        ↓
-claude-tap flush
-        ↓
-下一条 request.body.input[]
+/v1/messages
+  → assistant content: tool_use
+  → runtime 执行工具
+  → 下一轮 messages[] 里放 tool_result
 ```
 
-对应的伪代码更像这样：
+Codex App transcript 的循环是：
+
+```text
+request.body.input[]
+  → response.body.output[]
+      reasoning
+      message
+      function_call
+  → runtime 执行 function_call
+  → transcript 写入 function_call_output
+  → 下一轮 request.body.input[] 带上这些 item
+```
+
+可以写成更直接的伪代码：
 
 ```typescript
-async function runCodexAppLoop(historyInput, tools) {
-  while (true) {
-    const response = await submitResponsesLikeTurn({
-      instructions,
-      input: historyInput,
-      tools,
-      metadata,
-    });
+while (true) {
+  const response = await runModel({
+    instructions,
+    input,
+    tools,
+    metadata,
+  });
 
-    const output = response.output;
-    transcript.append(output);
+  const calls = response.output.filter(item =>
+    item.type === "function_call" ||
+    item.type === "custom_tool_call" ||
+    item.type === "web_search_call"
+  );
 
-    const calls = output.filter(isRuntimeAction);
-    if (calls.length === 0) {
-      // 没有新的 function/custom/web action；
-      // 如果有 final_answer，控制权通常回到用户。
-      break;
-    }
+  if (calls.length === 0) break;
 
-    const results = await runLocalRuntimeActions(calls);
-    transcript.append(results);
-
-    historyInput = historyInput.concat(output, results);
-  }
+  const results = await runtime.run(calls);
+  input = input.concat(response.output, results);
 }
 ```
 
-注意这段是基于 transcript 行为的抽象，不是 Codex App 源码。我们能确定的是 typed item 链，不知道内部具体用 Promise、队列还是 worker pool。
+重点就两个：
+
+1. `response.body.output[]` 决定这一轮有没有动作。
+2. `request.body.input[]` 保存下一轮继续推理所需的事件历史。
 
 ---
 
-## 2. Turn 1：同轮文字 + 并行 shell 调用
+## 2. Turn 1：文字和工具同轮出现
 
-主 trace Turn 1 的用户需求是让 claude-tap 实现 Codex App 监听。模型第一轮没有只“回复计划”，而是直接输出了一条可见 commentary，然后并发发出 3 个 `exec_command`：
-
-```text
-Turn 1 output:
-  reasoning
-  message(assistant, phase=commentary)
-  function_call(exec_command)
-  function_call(exec_command)
-  function_call(exec_command)
-```
-
-assistant message：
+Turn 1 的 output 顺序是：
 
 ```text
-我先做一轮很短的仓库/记忆校准，然后从 `master` 拉一个干净分支开工...
+reasoning
+message(phase=commentary)
+function_call(exec_command)
+function_call(exec_command)
+function_call(exec_command)
 ```
 
-3 个 shell call：
+![Codex App Turn 1 output](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/codex-app-context/codex-app-viewer-turn1-calls.png)
 
-| call | 命令 | 目的 |
-|------|------|------|
-| `call_q8j...` | `rg -n "claude-tap|Codex|codex|listen|..." /Users/youngcan/.codex/memories/MEMORY.md` | 先查 memory / 既有上下文 |
-| `call_kL4...` | `git status --short --branch` | 看当前分支和工作树 |
-| `call_dfR...` | `git remote -v` | 确认远端 |
+这说明 Codex App 不是“先回复一句，再下一轮才调用工具”。
 
-这和 Claude Code 的 “text 和 tool_use 同轮共存” 很像，但字段名不同：
+同一个 `output[]` 里可以同时出现：
 
-| 语义 | Claude Code | Codex App transcript |
-|------|-------------|----------------------|
-| 给用户看的文字 | `content[].type=text` | `message(role=assistant, phase=commentary)` |
-| 请求执行工具 | `content[].type=tool_use` | `output[].type=function_call` |
-| 配对 id | `tool_use_id` | `call_id` |
-| 下一轮结果 | `tool_result` | `function_call_output` |
+| item | 含义 |
+|------|------|
+| `reasoning` | 模型推理状态。内容通常不可直接读，trace 里会看到 encrypted / summary 结构 |
+| `message` | assistant 可见文字 |
+| `function_call` | 请求 runtime 执行工具 |
+| `custom_tool_call` | 自定义工具调用 |
+| `web_search_call` | 内置 web search 调用 |
+
+本 trace Turn 1 的可见文字是 `message(phase=commentary)`，后面马上跟 3 个 `exec_command`。
 
 ---
 
-## 3. 工具结果如何回填：call_id 是主键
+## 3. `call_id` 是回填主键
 
-Turn 1 里的 `function_call` 形态：
+Codex App 工具调用长这样：
 
 ```json
 {
@@ -189,97 +155,94 @@ Turn 1 里的 `function_call` 形态：
 }
 ```
 
-下一轮 input 中会出现同一个 `call_id` 的结果：
+工具结果会用同一个 `call_id` 回到后续 `input[]`。
+
+截图里是 **Turn 2**：它把 **Turn 1** 的 `call_kL48GiOmxdX2R6uxH6DqTz0o` 回填成 `result(...)`，输出是 `git status --short --branch` 的结果。
 
 ```json
 {
   "type": "function_call_output",
   "call_id": "call_kL48GiOmxdX2R6uxH6DqTz0o",
-  "output": "Chunk ID: ...\nWall time: ...\nProcess exited with code 0\nOutput:\n..."
+  "output": "Chunk ID: ...\nOutput:\n## master..."
 }
 ```
 
-主 trace 的配对统计：
+![Codex App Turn 2 call_id 回填](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/codex-app-context/codex-app-viewer-turn2-callid-output.png)
+
+主 trace 的配对结果：
 
 | 指标 | 数量 |
 |------|-----:|
-| 唯一 `function_call` call_id | 1,790 |
-| 唯一 `function_call_output` call_id | 1,790 |
-| 成功配对 | 1,790 |
-| 缺失结果 | 0 |
+| unique `function_call.call_id` | 1,790 |
+| unique `function_call_output.call_id` | 1,790 |
+| matched `call_id` | 1,790 |
+| missing result | 0 |
 
-这说明在这份导入后的 transcript 中，所有可见的 Responses `function_call` 都能找到对应结果。这里按唯一 `call_id` 统计，而不是按 record 里 item 出现次数统计，因为 live import 会产生 partial records，历史 input 也会累计重复出现旧 item。
-
-viewer 中经常把它显示成 `tool_use` / `tool_result`，这是展示层归一化：
-
-| raw item | viewer 统一展示 |
-|----------|----------------|
-| `function_call` | `tool_use` |
-| `function_call_output` | `tool_result` |
-| `custom_tool_call` | custom/tool use |
-| `custom_tool_call_output` | custom/tool result |
+读 Codex App trace 时，不要只看“下一条 record”。要按 `call_id` 把调用和结果对上。
 
 ---
 
-## 4. 并行工具调用：同一轮可以发多个 call
+## 4. 并行工具调用
 
-主 trace 前几轮已经能看到并行调用：
+Turn 1 同轮发出 3 个 `exec_command`：
 
-| Turn | output item 摘要 | 说明 |
-|------|------------------|------|
-| 1 | `message` + 3 个 `exec_command` | memory/git/remote 并行校准 |
-| 2 | `message` + 3 个 `exec_command` | fetch、读规则、全仓搜索并行 |
-| 3 | `message` + 4 个 `exec_command` | branch + hard-rules/workflow/gates 并行 |
-| 7 | `message` + 5 个 `exec_command` | 同时读 CLI/client/listener/dashboard 入口 |
-| 12 | `message` + 4 个 `exec_command` | 验证 Codex App JSONL 结构和 token usage |
+```text
+rg ... MEMORY.md
+git status --short --branch
+git remote -v
+```
 
-这和 Claude Code（二）里的并行 `tool_use` 一样：模型可以一次提出多个独立工具请求，runtime 执行后把多个结果都写回历史。
+它们都在同一个 `response.body.output[]` 里。
 
-但是 transcript 不暴露内部调度策略。我们可以确定：
+这类形态表示模型一次性提出多个 runtime action。runtime 可以并发执行，结果再作为多个 `function_call_output` 回填。
 
-| 结论 | 证据 |
-|------|------|
-| 同一轮 output 可包含多个 `function_call` | Turn 1/2/3/7/12 |
-| 每个 call 通过 `call_id` 独立配对结果 | 1,790/1,790 配对 |
-| 工具结果进入后续 input，而不是直接替换原 output | 后续 `request.body.input[]` |
-| 内部是否 Promise.all / 队列 / worker pool | transcript 不暴露 |
+和 Claude Code 对照：
+
+| 语义 | Claude Code | Codex App transcript |
+|------|-------------|----------------------|
+| assistant 可见文字 | `content[].type=text` | `output[].type=message` |
+| 请求工具 | `content[].type=tool_use` | `output[].type=function_call` |
+| 调用 id | `tool_use_id` | `call_id` |
+| 工具结果 | `tool_result` | `function_call_output` |
+| 结果位置 | 下一轮 `messages[]` | 下一轮 `input[]` |
+
+viewer 里为了统一展示，常把 `function_call` 显示成 `tool_use`，把 `function_call_output` 显示成 `tool_result`。这是展示层归一化，不是 raw transcript 字段名。
 
 ---
 
-## 5. 长运行命令：`write_stdin` 是 poll/续读机制
+## 5. 长命令：`exec_command` + `write_stdin`
 
-主 trace 中最典型的长运行命令是全量 pytest。Turn 63 发起：
-
-```text
-uv run pytest tests/ -x --timeout=60
-```
-
-后续多个 turn 并没有重新发起 pytest，而是用 `write_stdin` 轮询已有 session：
+Codex App 运行长命令时，一般是两段式：
 
 ```text
-Turn 64: function_call(write_stdin)
-Turn 65: function_call(write_stdin)
-Turn 66: function_call(write_stdin)
-Turn 67: function_call(write_stdin)
+function_call(exec_command)
+  → 启动进程，返回 session_id
+
+function_call(write_stdin)
+  → 用同一个 session_id 继续读取 / 输入 / poll
 ```
 
-`write_stdin` 参数形态：
+`write_stdin` 的典型参数：
 
 ```json
 {
-  "type": "function_call",
-  "name": "write_stdin",
-  "arguments": "{\"session_id\":61247,\"chars\":\"\",...}",
-  "call_id": "call_..."
+  "session_id": 23574,
+  "chars": "",
+  "yield_time_ms": 30000,
+  "max_output_tokens": 60000
 }
 ```
 
-`chars=""` 时，语义通常是 poll 当前 terminal session 的最新输出；如果 `chars` 非空，则是向已有进程写 stdin。
+`chars=""` 时，它通常不是给进程输入文本，而是在 poll：看进程有没有新输出、有没有退出。
 
-主 trace 的去重统计：
+截图里是 **Turn 64**。左侧还能看到 Turn 64、65、66、67 连续几轮，都是同一段长命令的后续读取。
 
-| 工具 | 唯一 call_id 数 |
-|------|----------------:|
+![Codex App Turn 64 write_stdin](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/codex-app-context/codex-app-viewer-turn64-write-stdin.png)
+
+本 trace 里工具调用分布很清楚：
+
+| 工具 | 调用次数 |
+|------|---------:|
 | `exec_command` | 1,450 |
 | `write_stdin` | 307 |
 | `js` | 18 |
@@ -288,220 +251,170 @@ Turn 67: function_call(write_stdin)
 | `_create_pull_request` | 1 |
 | `update_goal` | 1 |
 
-`write_stdin` 最频繁的 session：
-
-| session_id | `write_stdin` 出现次数 |
-|------------|-----------------------:|
-| `61247` | 28 |
-| `2584` | 24 |
-| `69409` | 18 |
-| `7053` | 15 |
-| `79807` | 15 |
-
-这说明 Codex App runtime 对长命令不是“每轮重跑”，而是维护一个 terminal session，然后通过 `write_stdin` / poll 把输出逐步带回模型。
+`write_stdin` 多次指向同一个 `session_id`，说明它在持续读取同一个长运行进程。
 
 ---
 
-## 6. partial records：为什么会有 in_progress
+## 6. 为什么会有 partial record
 
-主 trace 里有两类 record：
-
-| response status | 数量 | 含义 |
-|-----------------|-----:|------|
-| `completed` | 2,166 | 已有完整 output/usage 边界 |
-| `in_progress` | 487 | live import 时的未完成快照 |
-
-这些 `in_progress` record 来自 claude-tap 的 Codex App transcript watcher：文件还在增长时，importer 可以把当前已经看到的 output 先 flush 给 dashboard，使 live viewer 不必等最终 `token_count`。
-
-这也解释了一个统计陷阱：
-
-| 统计口径 | 结果 | 能不能当执行次数 |
-|----------|------|------------------|
-| output item 出现次数：`function_call(exec_command)=2804` | 包含 partial 重复和导入快照 | 不能直接当真实执行次数 |
-| 唯一 `call_id`：`exec_command=1450` | 按调用 id 去重 | 更适合当真实调用数 |
-| `function_call_output` 的唯一 call_id | 1,790 | 可用于验证工具结果配对 |
-
-所以读 Codex App live trace 时，建议遵守这个顺序：
+这个 session 有：
 
 ```text
-先看 response.status 是否 completed
-再用 call_id 去重
-最后再看 input[] 历史累计
+completed:   2,166
+in_progress:   487
 ```
 
-不要把 `input[]` 中每次重复出现的历史工具结果相加，当成“工具又执行了一次”。
+partial record 不是另一套 loop。它只是 live import 过程中的中间快照。
 
----
-
-## 7. message phase：commentary 与 final_answer
-
-主 trace 中 assistant message 有两个常见 phase：
-
-| phase | 数量 | 说明 |
-|-------|-----:|------|
-| `commentary` | 1,996 | 过程中给用户的短更新 |
-| `final_answer` | 54 | 一段工作结束后交还控制权 |
-
-这对应 Codex App 的用户体验：它在执行过程中会频繁发 commentary，让用户知道当前在做什么；真正结束某个子任务时，才发 `final_answer`。
-
-前 120 个 turn 里能看到很清楚的节奏：
-
-| Turn | 行为 |
-|------|------|
-| 1 | commentary + 仓库/记忆校准工具 |
-| 5 | commentary + 切分支命令 |
-| 18 | commentary + 准备新增 `codex_app_transcript` 模块 |
-| 28 | commentary + 新增测试 |
-| 60 | commentary + 开始 ruff/pytest gate |
-| 64-67 | commentary/write_stdin 轮询 pytest |
-| 79 | commentary + 全量测试通过后的 diff/check |
-| 93-120 | commentary + 生成真实 dashboard 截图证据 |
-
-因此 Codex App 的 loop 不是单纯的“tool until done”。它是：
+理解方式：
 
 ```text
-边执行工具
-边通过 commentary 更新用户
-在子任务收口时 final_answer
+模型 / runtime 还在输出
+  → transcript 已经出现一部分 item
+  → claude-tap 先 flush 成 in_progress
+  → 后面同一轮完成
+  → 再出现 completed record
 ```
 
+读统计时要注意：
+
+1. 看最终行为，优先看 `completed`。
+2. 看 live UI，`in_progress` 很有用。
+3. 统计 `call_id` 时按唯一 id 去重，不要把 partial 和历史累计 input 重复算进去。
+
 ---
 
-## 8. Prompt Cache：大上下文靠 cache read 扛住
+## 7. `message.phase`：commentary 和 final_answer
 
-这条 2,653-record session 的 usage 累加：
+Codex App 的 assistant 文字在 `message` item 里，还会带 `phase`。
 
-| usage 字段 | 累计 |
-|------------|-----:|
-| `input_tokens` | 298,893,316 |
-| `cache_read_input_tokens` | 284,650,752 |
-| `output_tokens` | 859,466 |
-| `reasoning_output_tokens` | 331,169 |
-| `response.total_tokens` 字段累计 | 299,752,782 |
+本 trace：
 
-这里要注意：viewer/session summary 可能会把 input、output、cache read 用不同口径合计；本文只按 record 的 `response.body.usage` 字段解释，不把 `total_tokens` 当成本估算。
+| phase | 数量 |
+|-------|-----:|
+| `commentary` | 1,996 |
+| `final_answer` | 54 |
 
-前 12 个 turn 的 cache 行为很直观：
+含义很简单：
 
-| Turn | input items | tools | output items | input | cache read | output | reasoning |
-|------|------------:|------:|-------------:|------:|-----------:|-------:|----------:|
-| 1 | 3 | 12 | 5 | 25,437 | 3,456 | 787 | 516 |
-| 2 | 11 | 12 | 5 | 38,099 | 24,960 | 497 | 209 |
-| 3 | 19 | 12 | 6 | 50,428 | 3,456 | 510 | 188 |
-| 4 | 29 | 12 | 5 | 54,164 | 50,048 | 399 | 174 |
-| 5 | 37 | 12 | 3 | 54,982 | 54,144 | 157 | 41 |
-| 6 | 41 | 12 | 5 | 55,219 | 54,656 | 314 | 41 |
-| 7 | 49 | 12 | 7 | 67,835 | 55,168 | 879 | 492 |
-| 8 | 61 | 12 | 7 | 86,225 | 37,760 | 914 | 507 |
-| 9 | 72 | 12 | 2 | 96,864 | 85,888 | 303 | 122 |
-| 10 | 75 | 12 | 2 | 98,047 | 96,640 | 266 | 63 |
-| 11 | 78 | 12 | 2 | 100,148 | 97,664 | 323 | 59 |
-| 12 | 81 | 12 | 6 | 100,946 | 99,712 | 449 | 104 |
+| phase | 含义 |
+|-------|------|
+| `commentary` | 工作中的可见更新 |
+| `final_answer` | 本轮给用户的最终答复 |
 
-几个观察：
+所以不要把所有 assistant message 都当成最终回复。很多只是工作中途的进度说明。
 
-1. input items 从 Turn 1 的 3 个快速增长到 Turn 12 的 81 个，说明工具调用链不断进入历史。
-2. `cache_read_input_tokens` 在 Turn 4 以后通常占 input 的大部分。
-3. Turn 3、Turn 8 的 cache read 明显下降，说明 prefix 变化或时间/边界变化会影响 cache 命中。
-4. 这份 transcript 不暴露 block 级 cache breakpoint，因此不能像 Claude Code（二）那样还原 “system/tools/messages 三个 cache_control 断点”。
+---
 
-后期也能看到大上下文依然主要靠 cache：
+## 8. Context 和 cache 怎么长
 
-| Turn | input items | input | cache read | output |
-|------|------------:|------:|-----------:|-------:|
-| 2644 | 5,927 | 141,665 | 137,088 | 558 |
-| 2647 | 5,949 | 145,908 | 138,624 | 141 |
-| 2651 | 5,969 | 149,779 | 144,768 | 512 |
-| 2653 | 5,977 | 150,503 | 146,304 | 855 |
+Codex App 的 `input[]` 会随着事件历史增长。
 
-所以 Codex App loop 的成本/性能关键不是“input 很大”四个字，而是：
+本 trace：
 
 ```text
-typed input 历史持续增长
-  + prompt cache 持续命中稳定前缀
-  + partial/live import 让 viewer 能提前看到进行中状态
+request.body.input[] length: 3 → 5,977
+response.body.output[] length: 1 → 9
+```
+
+前 12 轮和最后一轮能看出趋势：
+
+| turn | input items | output items | input tokens | cache read | reasoning tokens |
+|-----:|------------:|-------------:|-------------:|-----------:|-----------------:|
+| 1 | 3 | 5 | 25,437 | 3,456 | 516 |
+| 2 | 11 | 5 | 38,099 | 24,960 | 209 |
+| 3 | 19 | 6 | 50,428 | 3,456 | 188 |
+| 4 | 29 | 5 | 54,164 | 50,048 | 174 |
+| 5 | 37 | 3 | 54,982 | 54,144 | 41 |
+| 6 | 41 | 5 | 55,219 | 54,656 | 41 |
+| 7 | 49 | 7 | 67,835 | 55,168 | 492 |
+| 8 | 61 | 7 | 86,225 | 37,760 | 507 |
+| 9 | 72 | 2 | 96,864 | 85,888 | 122 |
+| 10 | 75 | 2 | 98,047 | 96,640 | 63 |
+| 11 | 78 | 2 | 100,148 | 97,664 | 59 |
+| 12 | 81 | 6 | 100,946 | 99,712 | 104 |
+| 2653 | 5,977 | 2 | 150,503 | 146,304 | 516 |
+
+这几个数说明：
+
+1. `input[]` 是持续增长的事件日志。
+2. 很多旧前缀被 cache 命中，所以 `cache_read_input_tokens` 很高。
+3. cache 不改变上下文结构，只改变重复前缀的计费 / 性能表现。
+
+Codex App trace 里不用找 Claude Code 那种 `cache_control` block。这里直接看 Responses usage：
+
+```json
+{
+  "input_tokens": 150503,
+  "cache_read_input_tokens": 146304,
+  "output_tokens": 855,
+  "reasoning_output_tokens": 516
+}
 ```
 
 ---
 
-## 9. 上下文增长：input[] 是历史日志，不是上一轮增量
+## 9. `tools[]` 和 runtime 工具不是一回事
 
-主 trace 的 `input[]` 长度：
-
-| 指标 | 数值 |
-|------|-----:|
-| 最小 input items | 3 |
-| 最大 input items | 5,977 |
-| 最小 output items | 1 |
-| 最大 output items | 9 |
-
-为什么 input 会这么大？因为它不是“上一轮新增内容”，而是完整历史 typed event log：
+Codex App 请求里有：
 
 ```text
-developer message
-user messages
-assistant messages
-reasoning items
-function_call
-function_call_output
-custom_tool_call
-custom_tool_call_output
-web_search_call
-tool_search_call / output
-...
+request.body.tools[]
 ```
 
-这也是为什么本文不使用累计 input item 出现次数来表示真实事件数。比如同一个早期 `function_call_output` 会在后续很多轮 input 中反复出现，因为它是历史上下文的一部分。
+它表示“这一轮模型可见、可调用的工具定义”。
 
-读法建议：
+但 Codex App runtime 里还有更多运行时能力，例如：
 
-| 你想知道什么 | 应看哪里 |
-|--------------|----------|
-| 这一轮模型新做了什么 | `response.body.output[]` |
-| 工具有没有结果 | 后续 `request.body.input[]` 中同 `call_id` 的 `*_output` |
-| 工具真实调用数量 | 唯一 `call_id` |
-| 上下文变多到什么程度 | 每轮 `input[]` 长度 / usage input |
-| live import 是否还没完成 | `response.body.status=in_progress` 或 `capture.codex_app_partial=true` |
+```text
+本地进程
+PTY session
+图片查看
+计划更新
+浏览器 / JS 执行
+PR 创建
+goal 状态
+```
+
+在 trace 里，真正发生了什么，要看 `response.body.output[]` 里的 action item，而不是只数 `request.body.tools[]`。
+
+本 trace 每轮可见 tools 是 12 个，但 2,653 条记录里实际出现过的调用集中在 `exec_command`、`write_stdin`、`js`、`view_image` 等 runtime action 上。
 
 ---
 
-## 10. 与 Claude Code（二）的核心差异
+## 10. 和 Claude Code（二）的核心差异
 
 | 维度 | Claude Code | Codex App transcript |
 |------|-------------|----------------------|
-| 循环信号 | `stop_reason=tool_use/end_turn` | output 中是否有 action item |
-| 请求结构 | `system + tools + messages` | `instructions + input[] + tools` |
-| 工具调用 | `tool_use` content block | `function_call` / `custom_tool_call` |
-| 工具结果 | user message 中的 `tool_result` | 下一轮 input 中的 `function_call_output` / `custom_tool_call_output` |
-| 并行调用 | 同一 response 多个 `tool_use` | 同一 output 多个 `function_call` |
-| 长命令 | Bash tool result / background shell | `write_stdin(session_id, chars="")` poll |
-| prompt cache 证据 | 可见 `cache_control` 断点和 cache_creation | usage 只见 `cache_read_input_tokens`，不见 block 级断点 |
-| live 中间态 | SSE stream 可观察 | transcript watcher 可写 `in_progress` partial record |
-| raw 网络 | proxy trace 直接捕获 | 本 trace 是 transcript import，raw 需 CDP |
+| 请求主轴 | `messages[]` | `input[]` typed event log |
+| 系统指令 | top-level `system[]` | `instructions` 字符串 + `input[]` 里的 developer message |
+| 工具定义 | `tools[]` | `tools[]` |
+| 工具调用 | `tool_use` content block | `function_call` output item |
+| 工具结果 | `tool_result` content block | `function_call_output` input item |
+| loop 信号 | `stop_reason=tool_use/end_turn` | `output[]` 里有没有 action item |
+| assistant 文本 | `text` block | `message(phase=commentary/final_answer)` |
+| live 中间态 | 通常看最终 HTTP response | transcript import 可看到 `in_progress` partial |
+| cache 观察 | `cache_control` + usage | Responses usage 里的 `cache_read_input_tokens` |
 
-一句话：Claude Code（二）是在解释 Anthropic Messages loop；Codex App（二）是在解释 Responses-style typed event log 如何被桌面 runtime 执行并写回 transcript。
-
----
-
-## 11. 可观测事实 vs 推断
-
-| 结论 | 来源 | 可信度 |
-|------|------|--------|
-| 主 trace 有 2,653 条 Codex App transcript records | SQLite session `4eee2871-...` | ✅ 确定 |
-| 其中 2,166 completed、487 in_progress partial | `response.body.status` / `capture.codex_app_partial` | ✅ 确定 |
-| output 中有 `function_call` 后，结果通过同 `call_id` 的 `function_call_output` 回到后续 input | 1,790/1,790 call_id 配对 | ✅ 确定 |
-| 同一轮可出现多个 `function_call` | Turn 1/2/3/7/12 | ✅ 确定 |
-| `write_stdin` 用于轮询或写入已有 terminal session | 307 个唯一 `write_stdin` call_id，参数含 `session_id` | ✅ 确定 |
-| `commentary` 是过程中更新，`final_answer` 多用于交还控制权 | message phase 分布 | ✅ 确定 |
-| prompt cache 对长上下文很关键 | usage 中 `cache_read_input_tokens` 大量命中 | ✅ 确定 |
-| Codex App 具体内部调度实现是 Promise.all / queue / worker pool | transcript 不暴露 | ❓ 未知 |
-| raw WebSocket request body 与 import record 完全同构 | 本 trace 不是 CDP capture，不能确认 | ⚠️ 需 CDP |
-| `output_counter` 的原始出现次数等于真实执行次数 | 不成立，partial records 和历史累计会重复 | ✅ 确定 |
+最容易混的点是：Codex App 的 `input[]` 不是 Claude Code 的 `messages[]` 换个名字。它更像一条事件日志，里面会同时放 developer / user / assistant message、tool call、tool result、reasoning 状态等 typed item。
 
 ---
 
-## 上一篇 / 下一篇
+## 11. 读 Codex App loop 的顺序
 
-上一篇：[（一）请求结构全解](Codex-App-Context-1)
+直接按这个顺序看：
 
-下一篇：[（三）本地 Transcript 导入机制](Codex-App-Context-3)
+1. 先看 `response.body.output[].type`。
+2. 有 `function_call`，就记下 `name` 和 `call_id`。
+3. 去后续 `request.body.input[]` 找同一个 `call_id` 的 `function_call_output`。
+4. 如果是长命令，再看 `write_stdin.session_id` 是否反复出现。
+5. 看 assistant 文本时区分 `commentary` 和 `final_answer`。
+6. 做统计时对 partial record 去重，优先用 completed 行。
+7. 看成本 / 上下文时读 `usage.cache_read_input_tokens`。
+
+一句话收尾：
+
+```text
+Claude Code 是 messages + stop_reason loop。
+Codex App 是 input event log + output action item loop。
+```
