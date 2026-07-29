@@ -14,13 +14,25 @@
 
 ### Q: Trace 文件在哪里？
 
-默认保存在工作目录下的 `.traces/YYYY-MM-DD/` 目录。每次运行生成三个文件：
+主存储是本机 SQLite，默认路径：
 
-- `trace_*.jsonl` — 结构化请求记录
-- `trace_*.log` — 代理运行日志
-- `trace_*.html` — 自包含 HTML viewer
+```text
+~/.local/share/claude-tap/traces.sqlite3
+```
 
-可通过 `--tap-trace-dir` 指定其他目录。
+可用环境变量覆盖：
+
+- `CLOUDTAP_DB=/path/to/traces.sqlite3`
+- 或设置 `XDG_DATA_HOME`，则落在 `$XDG_DATA_HOME/claude-tap/traces.sqlite3`
+
+日常查看用共享 Dashboard（默认 `http://127.0.0.1:19527`）。导出可用：
+
+```bash
+claude-tap export --session-id <id>                 # 默认 compact / .ctap
+claude-tap export --session-id <id> --format html
+```
+
+工作目录下的 `.traces/` 是旧版 JSONL 目录，现仅作 legacy 一次性导入，不再是主写入路径。
 
 ### Q: Viewer 里只看到 request context，没有 response？
 
@@ -40,15 +52,21 @@
 | 多 provider 或多 endpoint | forward |
 | 没有可靠的 base URL override | forward |
 | OAuth / subscription backend | forward |
+| Codex App 桌面端 | forward（仅支持 forward） |
 | 想精确控制路径映射 | reverse |
 
 不确定时优先试 forward。它能覆盖更多多 endpoint 场景，但前提是客户端遵循 proxy env、信任本地 CA，并且真正发起模型请求的进程继承了这些环境变量。
 
 ### Q: Forward proxy 需要安装证书吗？
 
-不需要手动安装。`claude-tap` 会自动生成本地 CA 证书，并通过 `NODE_EXTRA_CA_CERTS`、`SSL_CERT_FILE`、`REQUESTS_CA_BUNDLE` 等环境变量注入到子进程。
+Forward 模式下 `claude-tap` 会自动生成本地 CA，并同时注入：
 
-但如果客户端有独立的证书信任链（如系统 keychain 或自定义 CA bundle），可能需要手动添加 `~/.claude-tap/ca.pem`。
+- `NODE_EXTRA_CA_CERTS`
+- `SSL_CERT_FILE`
+- `REQUESTS_CA_BUNDLE`
+- `CODEX_CA_CERTIFICATE`
+
+对 Go + macOS SystemCertPool 客户端（如 Antigravity、Codex App），还会尝试把 CA 写入用户 login keychain（`security add-trusted-cert`，无需 sudo）。若自动信任失败，可手动信任本地 CA。
 
 ### Q: Reverse proxy 模式下 agent 报连接错误？
 

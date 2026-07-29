@@ -1,6 +1,11 @@
 # Codex App 工作机制 — 系列索引
 
-> 本系列用 claude-tap 导入的 Codex App 本地 transcript，拆解 Codex App 桌面运行时的请求结构、agent loop、工具回填、context/cache、App tools、instructions、thread 能力、CDP 旁路和复盘方法。
+> [!WARNING]
+> **捕获路径已变更（2026-07）**：当前 `claude-tap --tap-client codexapp` 走 **forward proxy**（拉起 Codex.app、注入 `--proxy-server` + CA/keychain），不再使用本地 transcript 轮询，也不再支持 `--tap-codexapp-cdp-*`。  
+> 机制真相源请先读 [[观察机制详解|How-Claude-Code-Is-Observed]] §6.4。  
+> 本系列第 1–9 篇仍保留旧 `codex-app-transcript` / CDP 样本叙事，适合对照历史 trace 字段形态；**不要再按文中命令做新捕获**。
+
+> 本系列最初用 transcript 导入拆解 Codex App 桌面运行时的请求结构、agent loop、工具回填、context/cache、App tools、instructions、thread 能力与复盘方法。
 >
 > 读法很简单：先看 transport，再看 `instructions/input/tools/output/usage`，最后用 `call_id` 把工具调用和结果串起来。
 

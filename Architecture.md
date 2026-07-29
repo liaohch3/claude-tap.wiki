@@ -1,96 +1,170 @@
 # 项目架构介绍：可观测性“数据工厂”的流水线
 
-`claude-tap` 的内部架构设计非常清晰，可以被看作是一座**“流水线式的智能数据工厂”**。
-在这个工厂中，流式原始网络字节（Raw Bytes）进入，经过层层加工、过滤、拼装和标准化，最终在展厅中呈现为直观、结构化的因果 Trace 图景。
+`claude-tap` 的内部架构可以被看作一座**流水线式的智能数据工厂**：原始网络字节进入后，经过捕获、拼装、归档和归一化渲染，最终变成可复盘的因果 Trace。
 
-下面，我们通过**四大流水线车间（核心分层）**来透视项目的内部设计。
+下面按**四大车间**说明核心分层。另有一条旁路——**Global Monitor**——不经过“拉起子进程”，而是改写用户配置让后续会话自己走进代理；见文末补充。
 
 ---
 
-## 🏭 整体数据流水线与架构图
-
-在系统启动时，由命令行入口拉起，在子进程中配置网络环境，然后引导网络流量进入我们的工厂：
+## 整体数据流水线
 
 ```mermaid
 flowchart TD
     subgraph P1["1. 捕手车间 (Proxy Layer)"]
-        CLI[claude_tap/cli.py] -->|1. 注入环境拉起子进程| Agent[Agent 客户端]
-        Agent -->|2. HTTP/HTTPS 流量| ProxyChoice{代理模式}
+        CLI[claude_tap/cli.py] -->|注入环境 / 参数拉起| Agent[Agent 客户端]
+        Monitor[global_inject.py] -.->|改写 ~/.claude / ~/.codex 配置| LaterAgent[后续新启动的 Agent]
+        Agent -->|HTTP/HTTPS| ProxyChoice{代理模式}
+        LaterAgent -.-> ProxyChoice
         ProxyChoice -->|A. 反向代理| Rev[claude_tap/proxy.py]
         ProxyChoice -->|B. 正向代理| Fwd[claude_tap/forward_proxy.py]
     end
 
     subgraph P2["2. 拼图车间 (Reassembler Layer)"]
-        Rev -->|3. SSE/WS 流| Reassembler{协议类型}
-        Fwd -->|3. SSE/WS 流| Reassembler
-        Reassembler -->|SSE 流| SSE[claude_tap/sse.py]
-        Reassembler -->|WebSocket 帧| WS[claude_tap/ws_proxy.py]
+        Rev -->|SSE / WS| Reassembler{协议类型}
+        Fwd -->|SSE / WS| Reassembler
+        Reassembler -->|SSE| SSE[claude_tap/sse.py]
+        Reassembler -->|WebSocket| WS[claude_tap/ws_proxy.py]
     end
 
     subgraph P3["3. 档案库车间 (Store Layer)"]
-        SSE -->|4. 完整请求/响应 JSON| Writer[claude_tap/trace_store.py]
-        WS -->|4. 完整请求/响应 JSON| Writer
-        Cursor[cli_clients.py - Cursor 导入] -.->|5. 补齐本地 transcript| Writer
-        Writer -->|6. SQLite 事务落盘| DB[(trace.db)]
+        SSE --> Writer[TraceWriter / trace_store.py]
+        WS --> Writer
+        Cursor[cursor_transcript.py] -.->|退出后追加可读 transcript| Writer
+        Writer -->|SQLite 事务| DB[("~/.local/share/claude-tap/traces.sqlite3")]
+        Writer -->|同一份内存 record| Live[claude_tap/live.py]
     end
 
     subgraph P4["4. 展览馆车间 (Viewer Layer)"]
-        DB -->|7. SSE 推送实时数据| Live[claude_tap/live.py]
-        DB -->|8. 静态导出 HTML/Markdown| Export[claude_tap/export.py]
-        Live -->|9. 归一化渲染| HTML[claude_tap/viewer.py]
-        Export -->|9. 归一化渲染| HTML
+        Live -->|SSE 推送 /events| Browser[Dashboard + Viewer]
+        DB -->|历史查询 / 导出| Export[claude_tap/export.py]
+        Export -->|默认 compact .ctap| Bundle[紧凑 bundle]
+        Browser -->|Python 元数据 + JS 渲染| Norm[System / Messages / Tools / Response / Usage]
     end
-
 ```
 
----
+要点：
 
-## 🛠️ 第一车间：捕手（Proxy Layer）
-
-**职责**：负责在“工厂大门口”安全、无损地捕获所有出站网络流量。
-
-* **反向代理 (Reverse Proxy) —— [claude_tap/proxy.py](file:///Users/youngcan/claude-tap/claude_tap/proxy.py)**：
-  * **工位原理**：针对支持改写 Base URL 的 Agent（如 Claude Code, Codex）。我们将子进程的 `ANTHROPIC_BASE_URL` 等变量替换为本地 HTTP 监听地址。
-  * **特点**：轻量，无证书解密开销，直接监听并转发 HTTP 请求。
-* **正向代理 (Forward Proxy) —— [claude_tap/forward_proxy.py](file:///Users/youngcan/claude-tap/claude_tap/forward_proxy.py)**：
-  * **工位原理**：针对访问多端点或硬编码域名的 Agent（如 Gemini, Antigravity）。注入 `HTTPS_PROXY`，利用 [certs.py](file:///Users/youngcan/claude-tap/claude_tap/certs.py) 动态生成本地根 CA 及临时目标域名证书，进行 **TLS 终结（TLS Termination）**，解密读取流量后再与真实上游建连转发。
+1. **Live 不是从 DB 读出来再推**：`TraceWriter.write()` 先 `append_record`，再用**同一份内存 record** 调用 `live_server.broadcast()`。DB 主要用于历史列表、刷新和导出。
+2. **`.traces/` 不再是主存储**：那是旧版 JSONL 目录，现仅作 legacy 一次性导入。
 
 ---
 
-## 🧩 第二车间：拼图师（Reassembler Layer）
+## 第一车间：捕手（Proxy Layer）
 
-**职责**：大模型的交互绝大多数是流式的（SSE），拼图师负责把一张张“碎纸片”（Chunk/Delta）还原成一封封完整的“信件”。
+**职责**：在门口捕获出站流量，默认尽量透传。
 
-* **SSE 重组器 (SSEReassembler) —— [claude_tap/sse.py](file:///Users/youngcan/claude-tap/claude_tap/sse.py)**：
-  * **拼接逻辑**：兼容三种流式格式：
-    1. **Anthropic 格式**：解析 `content_block_delta`，拼接 text、thinking 与 tool_use 块。
-    2. **OpenAI 格式**：从流式 choices 列表中重建 delta 文本与工具调用。
-    3. **Google Gemini 格式**：拼接 `candidates[].content.parts` 并聚合 usage 指标。
-* **WebSocket 中转站 —— [claude_tap/ws_proxy.py](file:///Users/youngcan/claude-tap/claude_tap/ws_proxy.py)**：
-  * **双向中转**：有些客户端（如 Codex OAuth 模式）使用 WebSocket 传输。中转站负责双向 relay 数据包，捕获 `jsonrpc` 或类似消息帧，并从中还原出类似 Responses API 的入参（Input/Tools）和出参（Output/Usage）。
+### 反向代理 — `claude_tap/proxy.py`
+
+- **原理**：把支持 Base URL 覆盖的客户端指到本地明文 HTTP 监听地址（例如 `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>`）。
+- **特点**：本地链路无 TLS 终结开销；代理到真实上游时仍走 HTTPS。
+- **典型客户端**：Claude Code、Codex CLI（默认 reverse）。
+
+### 正向代理 — `claude_tap/forward_proxy.py`
+
+- **原理**：注入 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`（大小写各一份），对 CONNECT 做 TLS 终结，明文记录后再与真实上游建连。
+- **证书**：`claude_tap/certs.py` 生成本地根 CA，按 hostname 动态签发叶子证书。
+- **典型客户端**：Gemini、Codex App、Antigravity、Cursor、Hermes、OpenCode 等。
+
+### 兼容补丁（不是“永不改包”）
+
+代理层在少数上游兼容场景会改 body/header/query，例如：
+
+- DeepSeek Anthropic：规范化 `metadata.user_id`
+- Bedrock gateway：去掉上游不支持的字段 / adaptive thinking
+- capture-only：合成假响应并跳过上游（用于 prompt 导出）
+
+这些改写应被视作**文档化的兼容补丁**，而不是无差别篡改。
 
 ---
 
-## 🗄️ 第三车间：档案库（Store Layer）
+## 第二车间：拼图师（Reassembler Layer）
 
-**职责**：高并发、高容错地将数据落盘归档，防止格式被特殊字符污染。
+**职责**：把流式碎片还原成可分析的完整 JSON。
 
-* **存储层架构 —— [claude_tap/trace_store.py](file:///Users/youngcan/claude-tap/claude_tap/trace_store.py)**：
-  * **核心演进**：老版本直接写纯文本 `JSONL` 文件。当工具调用输出中包含二进制内容、ANSI 颜色转义字符或未转义换行时，会导致单行 JSON 损坏，后续解析全部崩溃。
-  * **SQLite 事务设计**：新架构引入了 SQLite 存储介质。当捕手拿到拼好的 JSON 后，以数据库事务的形式先序列化为 JSON 字符串存入 `records.payload_json` 字段，彻底隔离特殊字符干扰。在用户需要时，再由导出器安全转换为标准 JSONL 或 HTML。
+### SSE — `claude_tap/sse.py`
+
+至少覆盖：
+
+1. **Anthropic Messages**：`content_block_delta` → text / thinking / tool_use
+2. **OpenAI Chat Completions**：`choices[].delta`
+3. **OpenAI Responses API**：`response.*` / output item 累加（Codex 主路径）
+4. **Google Gemini**：`candidates[].content.parts` + usage
+
+另有 Bedrock eventstream 等二进制帧路径在 viewer/export 侧解码。
+
+### WebSocket — `claude_tap/ws_proxy.py`
+
+双向 relay，并从帧中还原类似 Responses API 的 Input / Tools / Output / Usage。
+
+注意：Codex CLI 在 **reverse 默认路径**会注入 `supports_websockets=false`，主动走 HTTP/SSE；WS 能力仍用于其他客户端或 forward 场景。
 
 ---
 
-## 🏛️ 第四车间：展览馆（Viewer Layer）
+## 第三车间：档案库（Store Layer）
 
-**职责**：把不同大模型协议千差万别的“底层方言”，翻译成用户能看懂的“普通话”，并完成可视化渲染。
+**职责**：高并发、可失败隔离地落盘。
 
-* **协议归一化 —— [claude_tap/viewer.py](file:///Users/youngcan/claude-tap/claude_tap/viewer.py)**：
-  * **翻译逻辑**：不同 API 上游结构差异巨大（例如 Anthropic 使用 `system` 字段，Gemini 使用 `systemInstruction.parts`，OpenAI 则是 messages 中的特殊 role）。展览馆在数据渲染前，会将这些字段映射到统一概念：
-    * `System`（系统提示词约束）
-    * `Messages`（历史对话链）
-    * `Tools`（挂载工具清单）
-    * `Response`（文本/Thinking/Tool Use 等推理结果）
-    * `Usage`（Token 用量）
-* **实时推送 (Live Viewer) —— [claude_tap/live.py](file:///Users/youngcan/claude-tap/claude_tap/live.py)**：
-  * **工位原理**：内置一个 SSE 服务器。每当档案库写入新的 Turn 时，通过长连接直接向前端 HTML 推送最新记录，无需刷新浏览器即可看到 Agent 的最新进展。
+### 路径与文件
+
+| 项 | 实际值 |
+|----|--------|
+| 默认 DB | `~/.local/share/claude-tap/traces.sqlite3` |
+| 覆盖变量 | `CLOUDTAP_DB` 或 `XDG_DATA_HOME/claude-tap/` |
+| Schema | `SCHEMA_VERSION = 4` |
+| Legacy 目录 | `./.traces`（一次性导入，不是主写入路径） |
+
+### Schema 演进
+
+- 早期：直接写 JSONL，遇二进制 / ANSI / 裸换行易损坏整行。
+- 现：SQLite 事务写入 `records`；大 payload 抽到 `record_blobs`，按 sha256 去重，`records.payload_json` 可只存 ref envelope。
+
+### 失败隔离
+
+`append_record` 失败时只记 `dropped_trace_records` 并告警，**不阻断代理转发**——照相机不能拖垮被观察对象。
+
+### Cursor 旁路
+
+进程退出后，`cursor_transcript.py` **追加**合成记录（`transport: cursor-transcript`），与 protobuf 网络抓包并列，而不是覆盖合并。
+
+---
+
+## 第四车间：展览馆（Viewer Layer）
+
+**职责**：把各厂商协议翻译成统一概念并渲染。
+
+### 归一化概念
+
+- `System` / `Messages` / `Tools` / `Response` / `Usage`
+
+实现是双层的：
+
+- Python（`viewer.py`）：sidebar 元数据、usage 归一、Bedrock 解码等
+- 浏览器 JS（`viewer_assets/*.js`）：System / Messages / Tools / Response 详情渲染
+
+### Live / Dashboard — `claude_tap/live.py` + `shared_dashboard.py`
+
+- SSE 端点：`/events`、`/dashboard/events`
+- 默认共享面板端口：`19527`
+- 多会话可共用一个 dashboard 子进程
+
+### 导出 — `claude_tap/export.py`
+
+| format | 用途 |
+|--------|------|
+| `compact`（默认） | `.ctap` 紧凑 bundle（含 blob 去重） |
+| `html` / `markdown` / `json` | 可读/可分享形态 |
+| `prompt-md` | capture-only prompt 快照 |
+
+Dashboard 仍提供 JSONL / log 下载端点，但 JSONL **既不是主存储也不是默认导出**。
+
+---
+
+## 补充：Global Monitor（第三种拦截形态）
+
+模块：`claude_tap/global_inject.py`（菜单栏 App / monitor 命令也会用到）。
+
+- **enable**：把 Claude Code / Codex 的 base URL 写进 `~/.claude/settings.json`、`~/.codex/config.toml`，并备份原文件
+- **disable**：从 `.tap-backup` 逐字节还原
+- **边界**：只影响**之后新启动**的会话；已在跑的进程不会自动转向
+
+这是“不包一层 CLI 启动器、也能让日常 Agent 走进代理”的形态，和 reverse/forward 子进程注入并列。

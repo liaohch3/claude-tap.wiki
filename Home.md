@@ -21,7 +21,7 @@
 
 ### 第二板块：主流 Agent 逆向分析
 * **[[Claude Code 工作机制（9 篇系列）|Claude-Code-Context-Index]]**：通过真实 Trace 拆解 Claude Code 的上下文压缩、分层记忆、Skills 沉淀与任务规划。
-* **[[Codex App 工作机制（9 篇系列）|Codex-App-Context-Index]]**：通过本地 transcript 与 viewer 截图拆解 Codex App 的 typed input、工具循环、token/cache、App 动态工具和 CDP 旁路边界。
+* **[[Codex App 工作机制（9 篇系列）|Codex-App-Context-Index]]**：通过 forward proxy 捕获的 Codex App 流量与 viewer 截图，拆解 typed input、工具循环、token/cache 与 App 动态工具（系列正文仍有旧 transcript/CDP 叙述，以观察机制文为准）。
 * **[[Gemini 工作机制：从真实 Trace 理解|Gemini-Working-Mechanism]]**：解析 Gemini CLI 的 Schema 结构与多端点网络请求特征。
 * **[[Codex CLI 工作机制：从真实 Trace 理解|Codex-Working-Mechanism]]**：探索 OpenAI Codex CLI 的 Responses API、WebSocket 双向通信与状态管理。
 * **[[Antigravity 工作机制：从真实 Trace 理解|Antigravity-Working-Mechanism]]**：逆向 Google Code Assist 底层协议与自定义 URL 桥接逻辑。
@@ -37,6 +37,7 @@
 
 ## 💡 核心设计精髓
 
-1. **零侵入捕获**：不修改 Agent 源码，纯粹利用环境变量劫持（改写 Base URL 或注入 HTTPS 代理），保证被测 Agent 处于最真实的物理运行环境。
-2. **流式重组（SSE/WebSocket Reassembler）**：实时将零散的 SSE 碎片和 WebSocket 数据帧拼装回完整的富文本结构，为分析提供高质量的“第一现场”。
-3. **归一化视图（Normalization）**：不同厂商的 API 接口千差万别，我们将其抽象为通用的 `System`、`Messages`、`Tools`、`Response` 及 `Usage` 概念，实现“一套界面，看懂所有 Agent”。
+1. **零侵入捕获**：不修改 Agent 源码；通过环境变量 / 启动参数 /（可选）用户配置写入，把流量导入本地代理，尽量保持被测 Agent 的真实运行路径。
+2. **流式重组（SSE/WebSocket Reassembler）**：实时将 SSE 碎片和 WebSocket 帧拼装回完整结构，为分析提供高质量的“第一现场”。
+3. **归一化视图（Normalization）**：将各厂商协议抽象为通用的 `System`、`Messages`、`Tools`、`Response` 及 `Usage`，实现“一套界面，看懂所有 Agent”。
+4. **本地 SQLite 主存储**：默认写入 `~/.local/share/claude-tap/traces.sqlite3`（可用 `CLOUDTAP_DB` 覆盖）；导出默认 compact / `.ctap`。

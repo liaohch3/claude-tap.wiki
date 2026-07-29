@@ -1,51 +1,60 @@
 # 项目产品介绍：透视 Agent 运行时的“照相机”
 
-`claude-tap` 的定位是 **AI Coding Agent 运行时的本地可观测性工具**。它本身不是一个新的 Agent，也不替代任何现有的 CLI 客户端，而是扮演一个“照相机”的角色——在底层无损拦截并高清记录 Agent 与大模型交互的每一个微观细节，并将其呈现为易于分析的可视化面板。
+`claude-tap` 的定位是 **AI Coding Agent 运行时的本地可观测性工具**。它本身不是一个新的 Agent，也不替代任何现有 CLI，而是扮演“照相机”——在本地拦截并记录 Agent 与大模型交互的微观细节，再呈现为可分析的可视化面板。
 
 ---
 
-## 🎭 痛点剧场：当 Agent 行为失控时，你在经历什么？
-
-在使用 AI Coding Agent（如 Claude Code, Gemini CLI）进行实际开发时，你一定遇到过以下让人抓狂的经典场景：
+## 痛点：当 Agent 行为失控时
 
 ### 场景一：“鬼打墙”死循环
-> **现象**：Agent 尝试运行一个构建命令报错，接着它又跑了一次，报错，又跑了一次……在终端里，你只看到屏幕在疯狂滚动，但你不知道：**模型到底有没有意识到报错？它知不知道自己在重复？下一轮的 Prompt 里有没有把错误栈喂给它？**
 
-### 场景二：天价账单与 Token 暴涨
-> **现象**：只是修改了一个单测文件的一行代码，Agent 运行了 5 分钟，最后消耗了你几百万的 Token。你充满疑惑：**它是把我的整个 git 提交历史都发给大模型了吗？还是它的 System Prompt 塞了什么庞然大物？或者是之前的命令行输出太大，被无脑打包进上下文了？**
+终端只看到命令反复失败。你不知道：模型有没有看见报错？下一轮 Prompt 有没有把错误栈喂回去？
 
-### 场景三：偏向性偏差（推理走偏）
-> **现象**：Agent 坚定不移地往一个错误的排障方向走，怎么劝都拉不回来。你想确认：**它脑袋里到底还记不记得前 5 轮我们排查出的关键证据？它当前的记忆窗口是不是已经被其他垃圾日志冲刷掉了？**
+### 场景二：Token 暴涨
 
----
+改一行单测却烧掉大量 Token。你想确认：是 System Prompt 太大、工具结果未截断，还是 git 历史被整包塞进上下文？
 
-## 🛠️ 我们的核心价值：线级可见性
+### 场景三：推理走偏
 
-普通终端（TUI）是面向人机交互的，它展示的是**结果**。而 `claude-tap` 是面向开发和调试的，它展示的是**因果**。我们通过以下能力还原现场：
-
-* **系统设定还原**：抓取并呈现实时的 `System Prompt`，看清大模型当前背负着什么“规则枷锁”。
-* **完整上下文追踪**：看清真实的 `messages` 列表，检查哪些工具结果（Tool Results）被回填，哪些历史上下文被截断或压缩。
-* **工具曝光显式化**：清晰列出当前轮次中，客户端向大模型暴露了哪些工具（Tool Schema），模型是否因为 Schema 描述模糊而选错了工具。
-* **流式响应解析**：将流式 SSE 数据片段或 WebSocket 数据帧实时重组，不仅看最终生成的 `text`，更清晰展示模型的 `thinking` 过程以及 `tool_use` 决策点。
-* **增量变化对比 (Diff)**：支持对比相邻轮次请求的差异，一眼看出上一轮的命令输出是如何影响下一轮的模型决策的。
-* **Token 精细化审计**：统一统计 `input`、`output`、`cache_read`、`cache_creation`，帮助开发者评估 Prompt Cache 的命中效率与调用成本。
+Agent 咬死错误方向。你想核对：关键证据是否还在窗口里，还是被噪音日志冲掉了？
 
 ---
 
-## 📦 产品核心功能矩阵
+## 核心价值：线级可见性
+
+普通 TUI 展示**结果**；`claude-tap` 展示**因果**：
+
+- **系统设定还原**：实时 System Prompt
+- **完整上下文追踪**：messages / tool results / 压缩与截断痕迹
+- **工具曝光**：当前轮暴露给模型的 Tool Schema
+- **流式响应解析**：SSE / WebSocket 重组后的 text、thinking、tool_use
+- **相邻轮 Diff**：看上下文如何熵增
+- **Token 审计**：统一 `input` / `output` / `cache_read` / `cache_creation`
+
+---
+
+## 功能矩阵
 
 | 功能模块 | 说明 | 业务价值 |
 | :--- | :--- | :--- |
-| **无感本地代理** | 提供 Reverse 与 Forward Proxy 双模代理，兼容多种网络拓扑 | 零代码侵入，双击即可捕获流量 |
-| **流式重组引擎** | 内置 SSEReassembler 与 WebSocket 还原，重组 SSE 块与数据帧 | 还原第一手推理现场，避免碎片化 |
-| **实时看板 (Live Viewer)** | 基于 SSE 推送的本地 Web 看板，随着 Agent 运行实时刷出记录 | 边跑边看，在 Agent 运行中同步排障 |
-| **结构化 Diff 面板** | 支持跨 Turn 比较 System、Messages、Tools 及 Response | 追踪上下文的“熵增”过程 |
-| **多模型 Schema 归一化** | 将 Anthropic、OpenAI、Gemini 协议映射到统一的 Viewer 概念 | 降低跨平台 Trace 的学习和分析成本 |
+| 本地双模代理 | Reverse（改 Base URL）与 Forward（HTTPS_PROXY + MITM） | 覆盖单端点与多端点拓扑 |
+| Global Monitor | 改写 Claude/Codex 用户配置，让后续会话自动进代理 | 不必每次包一层启动命令 |
+| 流式重组 | SSEReassembler + WebSocket relay（含 Responses API） | 还原可分析的完整回合 |
+| Live Dashboard | 本地 SSE 推送（默认端口 19527） | 边跑边看 |
+| 结构化 Diff | 跨 Turn 比较 System / Messages / Tools / Response | 定位上下文漂移 |
+| Schema 归一化 | Anthropic / OpenAI / Gemini / Bedrock 等映射到统一概念 | 降低跨客户端学习成本 |
+| Compact 导出 | 默认 `.ctap` bundle；亦可 HTML / Markdown / prompt-md | 便于归档与二次分析 |
 
 ---
 
-## 🚫 产品边界与安全规范
+## 产品边界与安全规范
 
-* **不托管、不云化**：`claude-tap` 产生的所有 Trace 记录（JSONL, HTML, LOG）全部保存在用户本地的 `.traces/` 目录中，没有任何云端上传逻辑，确保你的项目源码和商业机密不外泄。
-* **脱敏不包揽一切**：我们仅自动对常见的鉴权 Headers（如 `Authorization`, `x-api-key`, `Cookie`）进行前缀保留或掩码处理。由于我们不理解你 Prompt 中的具体语义，因此**请勿将敏感密钥、数据库密码写入 Prompt 或是通过脚本输出到终端中**。
-* **只记录，不干涉**：`claude-tap` 仅在代理层和子进程层面进行环境变量和控制权的传递，绝不修改、拦截或篡改大模型的请求内容与输出流，确保 Agent 的行为是绝对真实的。
+- **不托管、不云化**：主存储是本机 SQLite（默认 `~/.local/share/claude-tap/traces.sqlite3`，可用 `CLOUDTAP_DB` 覆盖）。导出的 HTML / compact / JSONL / log 也只写本地。没有云端上传逻辑。旧版工作目录 `.traces/` 仅作 legacy 导入。
+- **脱敏不包揽一切**：
+  - 代理层：常见鉴权 Header（如 `Authorization`、`x-api-key`）前缀保留或掩码
+  - Dashboard 层：递归脱敏 key 名像 `*token` / `*secret` / `*password` 的字段，并处理 URL query
+  - 仍请勿把密钥写进 Prompt 或终端输出——语义级密钥我们识别不了
+- **默认透传，兼容时最小改写**（重要更正）：
+  - 正常路径：不改模型语义，原样转发请求/响应流
+  - 例外：上游兼容补丁（如 DeepSeek `user_id`、Bedrock gateway 字段裁剪）、Codex reverse 关闭 WebSocket、Hermes `gateway start`→`run`、capture-only 合成假响应、Global Monitor 改配置文件等
+  - 这些改写是为了“抓得到 / 跑得通”，会在机制文档里点名；**不要理解成“绝对零干涉”**
