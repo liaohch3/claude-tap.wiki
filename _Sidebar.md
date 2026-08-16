@@ -35,7 +35,6 @@
 **其他 Agent**
 
 - [[Codex CLI 工作机制|Codex-Working-Mechanism]]
-- [[Gemini 工作机制|Gemini-Working-Mechanism]]
 - [[Antigravity 工作机制|Antigravity-Working-Mechanism]]
 - [[当前支持 Agent 横向对比|Agent-Comparison]]
 

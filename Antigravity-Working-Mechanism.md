@@ -2,7 +2,7 @@
 
 本文从 `claude-tap` 的 trace 视角说明 Antigravity CLI 的启动链路、模型请求、工具上下文和常见诊断点。这里的结论来自本地真实 trace 和 `claude-tap` 源码观察，不是 Google、Anthropic 或 Antigravity 的官方协议文档。
 
-如果你还不了解 `claude-tap` 的代理模式，先看 [[观察机制详解|How-Claude-Code-Is-Observed]]；如果你想对比 Google Code Assist 风格的上下文，可以先看 [[Gemini 工作机制|Gemini-Working-Mechanism]]。
+如果你还不了解 `claude-tap` 的代理模式，先看 [[观察机制详解|How-Claude-Code-Is-Observed]]。
 
 ## 先给一个整体结论
 

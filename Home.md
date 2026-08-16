@@ -22,7 +22,6 @@
 ### 第二板块：主流 Agent 逆向分析
 * **[[Claude Code 工作机制（9 篇系列）|Claude-Code-Context-Index]]**：通过真实 Trace 拆解 Claude Code 的上下文压缩、分层记忆、Skills 沉淀与任务规划。
 * **[[Codex App 工作机制（9 篇系列）|Codex-App-Context-Index]]**：通过 forward proxy 捕获的 Codex App 流量与 viewer 截图，拆解 typed input、工具循环、token/cache 与 App 动态工具。
-* **[[Gemini 工作机制：从真实 Trace 理解|Gemini-Working-Mechanism]]**：解析 Gemini CLI 的 Schema 结构与多端点网络请求特征。
 * **[[Codex CLI 工作机制：从真实 Trace 理解|Codex-Working-Mechanism]]**：探索 OpenAI Codex CLI 的 Responses API、WebSocket 双向通信与状态管理。
 * **[[Antigravity 工作机制：从真实 Trace 理解|Antigravity-Working-Mechanism]]**：逆向 Google Code Assist 底层协议与自定义 URL 桥接逻辑。
 * **[[当前支持 Agent 横向对比|Agent-Comparison]]**：横向对比各大 Agent 的认证、传输协议、Schema 风格及可观测性实现难点。
