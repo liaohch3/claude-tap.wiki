@@ -43,7 +43,7 @@ flowchart TB
 1. **三条进货门不相连。** `claude-tap`（Claude）走门 A；`--tap-client gemini` 走门 B；`--tap-client cursor` 走门 C。不会在中间汇进同一个「代理模式」菱形再分流。
 2. **真正黏在一起的是仓库。** 不论哪扇门，变成 Trace record 之后都是同一套 Writer → SQLite → Live → Dashboard。
 3. **Live 不是从 DB 读出来再推。** `TraceWriter.write()` 先 `append_record`，再用同一份内存 record 调用 `live_server.broadcast()`。DB 主要用于历史列表、刷新和导出。
-4. **Dashboard 的 `/events` 是展厅广播**，和门 A/B 里模型 API 的 SSE 不是同一条流。见 [[流式传输入门：SSE 与 WebSocket|SSE-and-WebSocket]] §7。
+4. **Dashboard 的 `/events` 是展厅广播**，和门 A/B 里模型 API 的 SSE 不是同一条流。见 [[流式传输入门：SSE 与 WebSocket|SSE-and-WebSocket]] §6.2。
 5. **Global Monitor** 不出现在上图：它只改 `~/.claude` / `~/.codex`，让后续新进程自己走进门 A。
 6. 工作目录 `.traces/` 只做 legacy 一次性导入，不是主写入路径。
 

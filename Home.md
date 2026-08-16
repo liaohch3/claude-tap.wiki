@@ -18,7 +18,7 @@
 * **[[项目产品介绍|Product-Overview]]**：Agent 可观测性到底解决了什么痛点？我们的核心价值与边界在哪里？
 * **[[项目架构介绍|Architecture]]**：透视 `claude-tap` 内部的组件协作，理解流式数据从捕获到最终呈现的流水线。
 * **[[观察机制详解：如何拦截 Agent 流量|How-Claude-Code-Is-Observed]]**：详解反向代理、正向代理、Global Monitor，以及 Cursor 的本地 transcript 监听。
-* **[[流式传输入门：SSE 与 WebSocket|SSE-and-WebSocket]]**：认清模型流的两种管子，以及它们和 Dashboard 推送不是同一条 SSE。
+* **[[流式传输入门：SSE 与 WebSocket|SSE-and-WebSocket]]**：SSE 与 WebSocket 的协议模型、在 Trace 中的识别，以及连接资源与选型。
 
 ### 第二板块：主流 Agent 逆向分析
 * **[[Claude Code 工作机制（9 篇系列）|Claude-Code-Context-Index]]**：通过真实 Trace 拆解 Claude Code 的上下文压缩、分层记忆、Skills 沉淀与任务规划。
