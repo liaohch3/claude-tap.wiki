@@ -1,6 +1,6 @@
 # 当前支持 Agent 横向对比
 
-`claude-tap` 目前支持 Claude Code、Codex CLI、Gemini CLI、Kimi CLI、OpenCode、Pi、Hermes Agent、Cursor CLI、Qoder CLI 和 Antigravity CLI。真正的差异不在“能不能启动”，而在认证方式、上游 target、传输方式、上下文 schema 和是否能可靠改写 base URL。
+`claude-tap` 目前支持 Claude Code、Codex CLI、Kimi CLI、OpenCode、Pi、Hermes Agent、Cursor CLI、Qoder CLI 和 Antigravity CLI。真正的差异不在“能不能启动”，而在认证方式、上游 target、传输方式、上下文 schema 和是否能可靠改写 base URL。
 
 ## 总览表
 
@@ -8,7 +8,6 @@
 | --- | --- | --- | --- | --- | --- |
 | Claude Code | reverse | Anthropic Messages | Anthropic API key 或 Claude-compatible gateway | HTTP/SSE | 原生支持 `ANTHROPIC_BASE_URL` |
 | Codex CLI | reverse | OpenAI Responses | `OPENAI_API_KEY` 或 `codex login` OAuth | HTTP/SSE + WebSocket | OAuth target 和 `/v1` path strip |
-| Gemini CLI | forward | Gemini contents / functionDeclarations | Google OAuth / Code Assist | HTTP/SSE | 多 Google endpoint，forward 更稳 |
 | Kimi CLI | reverse | Chat Completions | Kimi CLI auth/config | HTTP/SSE | reasoning / thinking 与 tool calls 映射 |
 | OpenCode | forward | 多 provider | `opencode providers` | HTTP/SSE | provider 不固定，forward 捕获所有 upstream |
 | Pi | forward | 多 provider，含 OpenAI Responses | Pi `/login` 或 auth file | HTTP/SSE + WebSocket | model registry 与 OAuth provider |
@@ -41,21 +40,6 @@ Codex CLI 有两种常见认证路径：
 OAuth 模式下请求路径需要特殊处理：客户端可能发 `/v1/responses`，但上游 target 已经是 Codex backend，因此需要 strip `/v1`。这通过 `strip_path_prefix="/v1"` 配合 `strip_path_prefix_unless_target_contains=("api.openai.com",)` 实现——当 target 是 `api.openai.com` 时不剥除（保持 `/v1/responses`），其余情况（如 OAuth backend）才剥除。
 
 Codex 还可能使用 WebSocket。`claude-tap` 会记录 `ws_events`，并尝试重建 request body 和 response body，让 viewer 能看到 `instructions`、`input`、`tools`、`output` 和 usage。
-
-## Gemini CLI
-
-Gemini CLI 的 Google OAuth / Code Assist 流量会访问多个 Google endpoint。它不适合假设一个固定 base URL，所以默认使用 forward proxy。
-
-Gemini 的上下文结构和 Anthropic / OpenAI 不同：
-
-- system：`systemInstruction`
-- messages：`contents`
-- tools：`functionDeclarations`
-- tool call：`functionCall`
-- tool result：`functionResponse`
-- token usage：`usageMetadata`
-
-viewer 会把这些映射成通用 messages、tools 和 response output。
 
 ## Kimi CLI
 
