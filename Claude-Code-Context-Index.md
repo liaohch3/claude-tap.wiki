@@ -20,7 +20,7 @@
 
 - `Turn N` = claude-tap 中的第 N 次 API 请求（一个 turn = 一次 POST /v1/messages）
 - `msgs=N` = 该请求 messages 数组长度
-- `tools=N` = 该请求 tools 数组长度（26 = 内置，43 = 内置 + MCP）
+- `tools=N` = 该请求 tools 数组长度（当前内置 29；配置 MCP 后会更大）
 - `stop=tool_use / end_turn` = API 响应的 stop_reason
 
 ---
@@ -36,7 +36,7 @@
 | [五](Claude-Code-Context-5) | Memory 记忆系统 | MEMORY.md 索引注入、Write 落盘、跨会话持久化 |
 | [六](Claude-Code-Context-6) | Task 任务与后台通知 | TaskCreate/Update、task-notification XML、后台 Bash |
 | [七](Claude-Code-Context-7) | Plan Mode 与用户确认 | EnterPlanMode → Agent 调研 → Write 计划 → ExitPlanMode |
-| [八](Claude-Code-Context-8) | MCP 集成 | tools 26→43、`mcp__<server>__<tool>` 命名、tool_use 往返 |
+| [八](Claude-Code-Context-8) | MCP 集成 | 内置工具之外追加 `mcp__<server>__<tool>`、tool_use 往返 |
 | [九](Claude-Code-Context-9) | Agent 子代理 | Sonnet 子循环、tool_result 折叠、双 Agent 并行交错 |
 
 ---
@@ -74,7 +74,6 @@ claude-tap Dashboard 中的真实会话列表（按时间倒序；**Traces** = A
 | Permission 弹窗（Allow/Deny） | 所有 trace 中用户均未拒绝过工具调用 |
 | Hooks 执行反馈 | 未配置 hooks 的会话 |
 | `ReadMcpResourceTool` 实际返回 | MCP server 未暴露 resources |
-| 个人级 `~/.claude/CLAUDE.md` | 仅观测到项目级 `.claude/CLAUDE.md` |
 | Streaming/SSE 中断恢复 | T117 观测到中断，但恢复机制未实锤 |
 | Skill tool_use 调用 | 所有 trace 中模型均未主动调用 `Skill` tool |
 
