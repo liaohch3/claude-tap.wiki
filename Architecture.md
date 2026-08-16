@@ -1,51 +1,53 @@
 # 项目架构介绍：可观测性“数据工厂”的流水线
 
-`claude-tap` 的内部架构可以被看作一座**流水线式的智能数据工厂**：代理捕获的网络流量，或 Cursor 这类客户端的本地 transcript，经过拼装、归档和归一化渲染，最终变成可复盘的因果 Trace。
+`claude-tap` 的内部架构是一座**数据工厂**：进货门有三扇，彼此不相连；进门之后共用同一间档案库和展览馆。一次 `claude-tap` 只开其中一扇门。
 
-下面按**四大车间**说明核心分层。另有两条不走“代理捕手”的路径：**Global Monitor** 改写用户配置，让后续会话自己走进代理；**Cursor transcript 监听** 直接读本机 JSONL。见文末补充。
+下面先看总图，再按四大车间拆模块。**Global Monitor** 不捕包，只改配置，让以后启动的 Claude / Codex 自己走进门 A，见文末补充。
 
 ---
 
 ## 整体数据流水线
 
+先认入口，再认汇合。门 A / B 要经过捕手和拼图；门 C 跳过这两步，直接写档案。
+
 ```mermaid
-flowchart TD
-    subgraph P1["1. 捕手车间 (Proxy Layer)"]
-        CLI[claude_tap/cli.py] -->|注入环境 / 参数拉起| Agent[Agent 客户端]
-        Monitor[global_inject.py] -.->|改写 ~/.claude / ~/.codex 配置| LaterAgent[后续新启动的 Agent]
-        Agent -->|HTTP/HTTPS| ProxyChoice{代理模式}
-        LaterAgent -.-> ProxyChoice
-        ProxyChoice -->|A. 反向代理| Rev[claude_tap/proxy.py]
-        ProxyChoice -->|B. 正向代理| Fwd[claude_tap/forward_proxy.py]
+flowchart TB
+    subgraph Doors["进货门：一次只走一扇"]
+        direction LR
+        subgraph DoorA["门 A · 反向代理"]
+            A1["改 Base URL 拉起 Agent"] --> A2["proxy.py"] --> A3["sse.py 拼 HTTP/SSE"]
+        end
+        subgraph DoorB["门 B · 正向代理"]
+            B1["HTTPS_PROXY + MITM"] --> B2["forward_proxy.py"] --> B3["sse.py 或 ws_proxy.py"]
+        end
+        subgraph DoorC["门 C · Cursor transcript"]
+            C1["本机 agent-transcripts JSONL"] --> C2["cursor_transcript.py"]
+        end
     end
 
-    subgraph P2["2. 拼图车间 (Reassembler Layer)"]
-        Rev -->|SSE / WS| Reassembler{协议类型}
-        Fwd -->|SSE / WS| Reassembler
-        Reassembler -->|SSE| SSE[claude_tap/sse.py]
-        Reassembler -->|WebSocket| WS[claude_tap/ws_proxy.py]
-    end
+    A3 --> Writer
+    B3 --> Writer
+    C2 --> Writer
 
-    subgraph P3["3. 档案库车间 (Store Layer)"]
-        SSE --> Writer[TraceWriter / trace_store.py]
-        WS --> Writer
-        CursorWatch[cursor_transcript.py] -->|轮询本地 agent-transcripts JSONL| Writer
-        Writer -->|SQLite 事务| DB[("~/.local/share/claude-tap/traces.sqlite3")]
-        Writer -->|同一份内存 record| Live[claude_tap/live.py]
-    end
-
-    subgraph P4["4. 展览馆车间 (Viewer Layer)"]
-        Live -->|SSE 推送 /events| Browser[Dashboard + Viewer]
-        DB -->|历史查询 / 导出| Export[claude_tap/export.py]
-        Export -->|默认 compact .ctap| Bundle[紧凑 bundle]
-        Browser -->|Python 元数据 + JS 渲染| Norm[System / Messages / Tools / Response / Usage]
+    subgraph Shared["共用：档案库 + 展览馆"]
+        Writer["TraceWriter / trace_store.py"] --> DB[("traces.sqlite3")]
+        Writer --> Live["live.py"]
+        Live -->|"Dashboard /events（不是模型 SSE）"| Browser["Dashboard + Viewer"]
+        DB --> Export["export.py → .ctap / html"]
+        Browser --> Norm["System / Messages / Tools / Response / Usage"]
     end
 ```
 
-要点：
+读图：
 
-1. **Live 不是从 DB 读出来再推**：`TraceWriter.write()` 先 `append_record`，再用**同一份内存 record** 调用 `live_server.broadcast()`。DB 主要用于历史列表、刷新和导出。
-2. **`.traces/` 不再是主存储**：那是旧版 JSONL 目录，现仅作 legacy 一次性导入。
+1. **三条进货门不相连。** `claude-tap`（Claude）走门 A；`--tap-client gemini` 走门 B；`--tap-client cursor` 走门 C。不会在中间汇进同一个「代理模式」菱形再分流。
+2. **真正黏在一起的是仓库。** 不论哪扇门，变成 Trace record 之后都是同一套 Writer → SQLite → Live → Dashboard。
+3. **Live 不是从 DB 读出来再推。** `TraceWriter.write()` 先 `append_record`，再用同一份内存 record 调用 `live_server.broadcast()`。DB 主要用于历史列表、刷新和导出。
+4. **Dashboard 的 `/events` 是展厅广播**，和门 A/B 里模型 API 的 SSE 不是同一条流。见 [[流式传输入门：SSE 与 WebSocket|SSE-and-WebSocket]] §7。
+5. **Global Monitor** 不出现在上图：它只改 `~/.claude` / `~/.codex`，让后续新进程自己走进门 A。
+6. 工作目录 `.traces/` 只做 legacy 一次性导入，不是主写入路径。
+
+门 A/B 内部的证书、兼容补丁、事件形态，以及门 C 的轮询细节，写在下面四个车间里。
 
 ---
 
