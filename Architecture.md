@@ -1,8 +1,8 @@
 # 项目架构介绍：可观测性“数据工厂”的流水线
 
-`claude-tap` 的内部架构可以被看作一座**流水线式的智能数据工厂**：原始网络字节进入后，经过捕获、拼装、归档和归一化渲染，最终变成可复盘的因果 Trace。
+`claude-tap` 的内部架构可以被看作一座**流水线式的智能数据工厂**：代理捕获的网络流量，或 Cursor 这类客户端的本地 transcript，经过拼装、归档和归一化渲染，最终变成可复盘的因果 Trace。
 
-下面按**四大车间**说明核心分层。另有一条旁路——**Global Monitor**——不经过“拉起子进程”，而是改写用户配置让后续会话自己走进代理；见文末补充。
+下面按**四大车间**说明核心分层。另有两条不走“代理捕手”的路径：**Global Monitor** 改写用户配置，让后续会话自己走进代理；**Cursor transcript 监听** 直接读本机 JSONL。见文末补充。
 
 ---
 
@@ -29,7 +29,7 @@ flowchart TD
     subgraph P3["3. 档案库车间 (Store Layer)"]
         SSE --> Writer[TraceWriter / trace_store.py]
         WS --> Writer
-        Cursor[cursor_transcript.py] -.->|退出后追加可读 transcript| Writer
+        CursorWatch[cursor_transcript.py] -->|轮询本地 agent-transcripts JSONL| Writer
         Writer -->|SQLite 事务| DB[("~/.local/share/claude-tap/traces.sqlite3")]
         Writer -->|同一份内存 record| Live[claude_tap/live.py]
     end
@@ -63,7 +63,7 @@ flowchart TD
 
 - **原理**：注入 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`（大小写各一份），对 CONNECT 做 TLS 终结，明文记录后再与真实上游建连。
 - **证书**：`claude_tap/certs.py` 生成本地根 CA，按 hostname 动态签发叶子证书。
-- **典型客户端**：Gemini、Codex App、Antigravity、Cursor、Hermes、OpenCode 等。
+- **典型客户端**：Gemini、Codex App、Antigravity、Hermes、OpenCode 等。
 
 ### 兼容补丁（不是“永不改包”）
 
@@ -122,9 +122,17 @@ flowchart TD
 
 `append_record` 失败时只记 `dropped_trace_records` 并告警，**不阻断代理转发**——照相机不能拖垮被观察对象。
 
-### Cursor 旁路
+### Cursor：本地 transcript 监听
 
-进程退出后，`cursor_transcript.py` **追加**合成记录（`transport: cursor-transcript`），与 protobuf 网络抓包并列，而不是覆盖合并。
+Cursor CLI / IDE 不经过代理车间。`cursor_transcript.py` 轮询本机
+
+`~/.cursor/projects/*/agent-transcripts/*.jsonl`
+
+把新步骤写成 `transport: cursor-transcript` 的 Trace 记录，经同一套 Writer 进 SQLite 和 Live Dashboard。
+
+- 一条 Cursor 对话 JSONL 对应一个独立 tap session
+- 默认约每秒同步一次；Cursor 把该步刷到磁盘后，dashboard 才会看到
+- 不启动 HTTPS 代理，不签发本地 CA
 
 ---
 

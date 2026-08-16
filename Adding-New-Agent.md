@@ -39,11 +39,21 @@
 - OAuth / subscription backend 不方便改 target。
 - 客户端可能内部启动子进程或访问私有 endpoint。
 
-典型例子：Gemini CLI、OpenCode、Pi、Hermes、Cursor、Qoder。
+典型例子：Gemini CLI、OpenCode、Pi、Hermes、Qoder。
+
+### 适合 transcript-only
+
+满足这些条件时不要上代理，改为监听本地会话文件：
+
+- 客户端把可读对话持久化成本机 JSONL / SQLite。
+- 网络 payload 不是分析对话的可靠来源（或根本不必 MITM）。
+- 目标是近实时复盘 user / assistant / tool 步骤，而不是还原 raw HTTP。
+
+典型例子：Cursor CLI / IDE（`transcript_only=True`，轮询 `agent-transcripts`）。
 
 ## 第 3 步：接入 `CLIENT_CONFIGS`
 
-在 [`claude_tap/cli.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/cli.py) 里增加 client 配置：
+在 [`claude_tap/cli_clients.py`](https://github.com/liaohch3/claude-tap/blob/main/claude_tap/cli_clients.py) 里增加 client 配置：
 
 - `cmd`：客户端命令名
 - `label`：显示名称
@@ -57,7 +67,8 @@
 - `base_url_config_key`：是否需要通过 CLI 参数同时传入 base URL（如 Codex 的 `-c openai_base_url="..."`）
 - `strip_path_prefix`：转发时要剥除的路径前缀
 - `strip_path_prefix_unless_target_contains`：当 target URL 包含指定字符串时跳过剥除（如 Codex API key 模式不剥除 `/v1`）
-- `default_proxy_mode`：默认代理模式，`"reverse"` 或 `"forward"`
+- `default_proxy_mode`：默认代理模式，`"reverse"` 或 `"forward"`（transcript-only 客户端不会使用该值）
+- `transcript_only`：为 `True` 时不启动代理 / CA，改由对应 watcher 读本地会话文件
 
 如果客户端有特殊启动行为，例如 Hermes gateway daemon，需要在启动参数层做显式处理。
 
@@ -118,13 +129,13 @@
 - [ ] Verified child process sees injected env
 - [ ] Identified request/response encoding
 
-### Proxy
-- [ ] Chosen reverse or forward mode
-- [ ] Env/config injection works
-- [ ] Path mapping is correct
-- [ ] Streaming response is captured
+### Proxy or transcript
+- [ ] Chosen reverse, forward, or transcript-only
+- [ ] Env/config injection works, or local session files are watched
+- [ ] Path mapping is correct (proxy clients)
+- [ ] Streaming response is captured (proxy clients)
 - [ ] WebSocket behavior is handled, if applicable
-- [ ] Trace contains real model calls
+- [ ] Trace contains real model calls or complete transcript turns
 
 ### Viewer
 - [ ] System prompt renders

@@ -38,6 +38,7 @@ Agent 咬死错误方向。你想核对：关键证据是否还在窗口里，�
 | 功能模块 | 说明 | 业务价值 |
 | :--- | :--- | :--- |
 | 本地双模代理 | Reverse（改 Base URL）与 Forward（HTTPS_PROXY + MITM） | 覆盖单端点与多端点拓扑 |
+| 本地 Transcript 监听 | 轮询 Cursor `agent-transcripts` JSONL，一条对话一个 session | 覆盖不走代理的 Cursor CLI / IDE |
 | Global Monitor | 改写 Claude/Codex 用户配置，让后续会话自动进代理 | 不必每次包一层启动命令 |
 | 流式重组 | SSEReassembler + WebSocket relay（含 Responses API） | 还原可分析的完整回合 |
 | Live Dashboard | 本地 SSE 推送（默认端口 19527） | 边跑边看 |

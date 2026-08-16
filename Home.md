@@ -17,11 +17,11 @@
 ### 第一板块：产品定位与核心原理
 * **[[项目产品介绍|Product-Overview]]**：Agent 可观测性到底解决了什么痛点？我们的核心价值与边界在哪里？
 * **[[项目架构介绍|Architecture]]**：透视 `claude-tap` 内部的组件协作，理解流式数据从捕获到最终呈现的流水线。
-* **[[观察机制详解：如何拦截 Agent 流量|How-Claude-Code-Is-Observed]]**：详解反向代理与正向代理的决策边界，以及打通不同语言 TLS 信任链的硬核细节。
+* **[[观察机制详解：如何拦截 Agent 流量|How-Claude-Code-Is-Observed]]**：详解反向代理、正向代理、Global Monitor，以及 Cursor 的本地 transcript 监听。
 
 ### 第二板块：主流 Agent 逆向分析
 * **[[Claude Code 工作机制（9 篇系列）|Claude-Code-Context-Index]]**：通过真实 Trace 拆解 Claude Code 的上下文压缩、分层记忆、Skills 沉淀与任务规划。
-* **[[Codex App 工作机制（9 篇系列）|Codex-App-Context-Index]]**：通过 forward proxy 捕获的 Codex App 流量与 viewer 截图，拆解 typed input、工具循环、token/cache 与 App 动态工具（系列正文仍有旧 transcript/CDP 叙述，以观察机制文为准）。
+* **[[Codex App 工作机制（9 篇系列）|Codex-App-Context-Index]]**：通过 forward proxy 捕获的 Codex App 流量与 viewer 截图，拆解 typed input、工具循环、token/cache 与 App 动态工具。
 * **[[Gemini 工作机制：从真实 Trace 理解|Gemini-Working-Mechanism]]**：解析 Gemini CLI 的 Schema 结构与多端点网络请求特征。
 * **[[Codex CLI 工作机制：从真实 Trace 理解|Codex-Working-Mechanism]]**：探索 OpenAI Codex CLI 的 Responses API、WebSocket 双向通信与状态管理。
 * **[[Antigravity 工作机制：从真实 Trace 理解|Antigravity-Working-Mechanism]]**：逆向 Google Code Assist 底层协议与自定义 URL 桥接逻辑。

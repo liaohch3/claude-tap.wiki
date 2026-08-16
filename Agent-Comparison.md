@@ -13,7 +13,7 @@
 | OpenCode | forward | 多 provider | `opencode providers` | HTTP/SSE | provider 不固定，forward 捕获所有 upstream |
 | Pi | forward | 多 provider，含 OpenAI Responses | Pi `/login` 或 auth file | HTTP/SSE + WebSocket | model registry 与 OAuth provider |
 | Hermes Agent | forward | 多 provider Python agent | `~/.hermes/` provider 配置 | HTTP/SSE | `httpx` / `requests` 原生支持 proxy env |
-| Cursor CLI | forward | 私有网络 payload + 本地 transcript | `cursor-agent login` | HTTPS/protobuf + transcript import | readable trace 主要来自本地 transcript |
+| Cursor CLI / IDE | transcript（不走代理） | 本地 `agent-transcripts` JSONL | `cursor-agent login` 或 Cursor IDE | 本地 JSONL（`cursor-transcript`） | 一条对话 JSONL 对应一个 tap session；无账单级 Token |
 | Qoder CLI | forward | Qoder endpoints | login / PAT / job token | HTTP/SSE | 多 Qoder endpoint，无稳定单一 base URL |
 | Antigravity CLI | forward | Gemini / Code Assist `contents` + `functionDeclarations` | Antigravity / Google OAuth | HTTP/SSE | `HTTPS_PROXY` 捕获外围流量，`CLOUD_CODE_URL` bridge 捕获模型流量 |
 
@@ -91,14 +91,20 @@ Hermes Agent 是 Python 多 provider agent。它使用的 `httpx` / `requests` �
 
 特别点：`hermes gateway start` 可能委托给 systemd / launchd 变成守护进程，子进程不会继承 `claude-tap` 注入的 proxy / CA env。`claude-tap` 会把它改写成 `gateway run`，让 gateway 在前台运行并被捕获。
 
-## Cursor CLI
+## Cursor CLI / IDE
 
-Cursor CLI 的网络 payload 偏私有，且包含 protobuf 类流量。`claude-tap` 用 forward proxy 捕获 raw records，同时在进程退出后导入 Cursor 本地 transcript，追加 viewer-friendly 记录。
+Cursor 不走 reverse / forward 代理。`claude-tap --tap-client cursor` 拉起 `cursor-agent`，同时轮询本机
 
-因此 Cursor 的可读对话通常来自：
+`~/.cursor/projects/*/agent-transcripts/*.jsonl`
 
-- raw proxy records：网络层证据
-- cursor-transcript records：用户/assistant/tool_use 的可读层
+把新步骤写成 `cursor-transcript` 记录推进 Dashboard。`--tap-no-launch` 只监听 IDE，不拉 CLI。
+
+观察重点：
+
+- 一条 Cursor 对话 JSONL 对应一个独立 tap session
+- viewer 能看到 user / assistant / `tool_use`；Tools 目录由实际出现过的调用反推
+- 模型名、上下文占用、System prompt 在本机 Cursor 状态里能解析到才会带上
+- 本地 transcript 没有账单级 Token（input / output / cache）
 
 ## Qoder CLI
 

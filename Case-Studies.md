@@ -61,17 +61,16 @@ Gemini CLI 的 Google OAuth / Code Assist 流量并不只访问一个 base URL�
 
 viewer 再把 Gemini 的 `systemInstruction`、`contents`、`functionDeclarations`、`functionCall`、`functionResponse` 映射成通用结构。
 
-## Cursor transcript import
+## Cursor 本地 transcript 观察
 
-Cursor CLI 的网络 payload 可读性不强，raw proxy records 不能直接还原成完整人类可读对话。
+Cursor CLI / IDE 的对话来自本机 `agent-transcripts` JSONL，不经过 HTTPS 代理。
 
-`claude-tap` 的做法是双轨记录：
+```bash
+claude-tap --tap-client cursor
+claude-tap --tap-client cursor --tap-no-launch
+```
 
-- forward proxy 捕获网络层 raw records。
-- 进程退出后读取 Cursor 本地 agent transcript。
-- 追加 `cursor-transcript` records，让 viewer 能展示用户输入、assistant 回复和 tool_use。
-
-这说明一个集成不一定只能靠网络层。只要能和真实运行时间对齐，本地 transcript 也可以成为可读证据层。
+`claude-tap` 轮询这些文件，把新的 user / assistant / `tool_use` 写成 `cursor-transcript` 记录。一条对话 JSONL 对应一个 tap session；同一轮用步骤游标和 path 去重。模型名等元数据从本机 Cursor 状态补全（能解析到才写）；账单级 Token 不在这份本地底稿里。
 
 ## Hermes gateway start 改写
 

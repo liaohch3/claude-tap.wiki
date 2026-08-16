@@ -1,8 +1,10 @@
 # 观察机制详解：如何拦截与解密 Agent 流量
 
-核心问题：`claude-tap` 如何在不改 Agent 源码的前提下，拦截、解密并还原 Coding Agent 的流式 API 流量？
+核心问题：`claude-tap` 如何在不改 Agent 源码的前提下，观察到 Coding Agent 与模型的交互？
 
-下面用“快递邮寄与安检”比喻，配合代码路径说明反向代理、正向代理、TLS 终结，以及几个硬核特例。
+大多数客户端走代理：拦截、解密并还原流式 API 流量。Cursor 走另一条路：不拦网络，只读它写在本机的 transcript。
+
+下面用“快递邮寄与安检”比喻，配合代码路径说明反向代理、正向代理、TLS 终结、本地 transcript 监听，以及几个硬核特例。
 
 ---
 
@@ -23,12 +25,13 @@
 
 Agent 是寄信人，模型 API 是收信人。没有 `claude-tap` 时，HTTPS 信件端到端加密，中途无法拆开。
 
-两种劫持方案：
+观察入口有四条：
 
 ```text
 方案 A：改写信人通讯录地址（反向代理）
 方案 B：在出口邮局设关卡（正向代理）
 方案 C：改掉寄信人的默认通讯录文件（Global Monitor，见 §6.5）
+方案 D：不拦信，改读寄信人自己的底稿（Cursor transcript 监听，见 §6.2）
 ```
 
 ---
@@ -172,13 +175,41 @@ security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keych
 
 ---
 
-### 6.2 Cursor CLI：抓包 + 退出后追加 transcript
+### 6.2 Cursor CLI / IDE：本地 transcript 实时监听
 
-- **运行期**：forward 代理记录时序 / 状态码；body 多为私有 protobuf，不可读
-- **退出后**：`cursor_transcript.py` 读取本地 transcript，**追加**合成记录：
-  - `transport: cursor-transcript`
-  - `method: CURSOR_TRANSCRIPT`
-  - 与 protobuf 抓包记录**并列共存**，不是覆盖合并到原请求上
+Cursor 是 **transcript-only** 客户端：不启动 reverse / forward 代理，不签发本地 CA，也不做 TLS 终结。对话只来自 Cursor 自己写在本机的 JSONL。
+
+```bash
+# 拉起 cursor-agent，同时监听本地 transcript
+claude-tap --tap-client cursor
+
+# 不拉 CLI，只看 Cursor IDE 正在写的同一类文件
+claude-tap --tap-client cursor --tap-no-launch
+```
+
+`CursorTranscriptWatcher`（`cursor_transcript.py`）大约每秒扫描：
+
+```text
+~/.cursor/projects/*/agent-transcripts/*.jsonl
+```
+
+文件多出新的 assistant 步骤后，写成一条 Trace 记录并推进 Dashboard：
+
+- `transport: cursor-transcript`
+- `method: CURSOR_TRANSCRIPT`
+- `path`: `/cursor/transcript/<conversation-id>/turn/<n>/step/<m>`
+- **一条 Cursor 对话 JSONL = 一个独立 tap session**（按会话 UUID 归并，避免同一对话的扁平/嵌套副本拆成两个 session）
+
+这是近实时，不是散场补记：延迟 ≈ Cursor 把该步刷到磁盘的时间 + 最多约 1 秒轮询。
+
+本机还能补的元数据（来自 Cursor 本地库，不是网上抓包）：
+
+- 模型名（`state.vscdb` / `store.db` / `ai-tracking` 等，能解析到才写入）
+- 上下文占用估计（`cursor_context_tokens_used` / `cursor_context_token_limit`）
+- System prompt（`store.db` 里有就带上）
+- Tools 目录：Cursor 不持久化完整 tool schema，viewer 里的 Tools 由实际出现过的 `tool_use` 名称和参数键反推
+
+本地 transcript **没有**账单级 Token（input / output / cache）。Cursor 原文仍在它自己的 JSONL 里；claude-tap 另存一份归一化 Trace，用步骤游标和 path 去重，同一轮不会进库两次。
 
 ---
 
@@ -189,12 +220,9 @@ security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keych
 
 ---
 
-### 6.4 Codex App：Forward proxy 拉起 GUI（已替换旧 Transcript/CDP 方案）
+### 6.4 Codex App：Forward proxy 拉起 GUI
 
-> 旧 Wiki 描述的「轮询 `~/.codex/sessions` + 自动连 `127.0.0.1:9238` CDP」**已删除**。  
-> CLI 若仍传入 `--tap-codexapp-cdp-capture` / `--tap-codexapp-cdp-endpoint` 会直接报错并提示改走 forward proxy。
-
-Codex App 是桌面 GUI，不能只靠 `OPENAI_BASE_URL`。当前策略：
+Codex App 是桌面 GUI，不能只靠 `OPENAI_BASE_URL`。策略：
 
 1. **只允许 forward**：`--tap-client codexapp` 且 `proxy_mode != forward` 会报错
 2. **拉起** `/Applications/Codex.app/.../Codex`，并注入 Chromium：
@@ -258,7 +286,7 @@ sequenceDiagram
 | Gemini CLI | Forward | `HTTPS_PROXY` | 四件套 CA env | Code Assist / Gemini 多端点 |
 | Antigravity | Forward | `HTTPS_PROXY` + `CLOUD_CODE_URL` | CA env + **macOS keychain** | `/v1internal:*` |
 | Hermes | Forward | `HTTPS_PROXY`；`gateway start`→`run` | CA env（含 `SSL_CERT_FILE`） | `/v1/chat/completions` 等 |
-| Cursor | Forward | `HTTPS_PROXY` + 退出后 transcript **追加** | CA env | 网络多为 protobuf；可读记录来自 transcript |
+| Cursor CLI / IDE | **Transcript** | 轮询本地 `agent-transcripts` JSONL；默认同启 `cursor-agent` | 不启代理 / 无 CA | `/cursor/transcript/<id>/turn/n/step/m` |
 | OpenCode / MiMo / Pi / Qoder 等 | Forward（多数） | `HTTPS_PROXY` | CA env | 多 provider，视实际上游而定 |
 
 另：`CLIENT_CONFIGS` 还包含 Grok、Kimi、OpenClaw、CodeBuddy 等；细节以代码配置为准。
@@ -290,5 +318,5 @@ Go 默认忽略进程级 CA 环境变量，强制读 OS 信任库——所以 An
 ---
 
 > [!IMPORTANT]
-> 记住闭环：**劫持入口（Base URL / Proxy Env / 配置文件 / App 启动参数）→ TLS 终结（仅 forward）→ 拼装落库 → Live 双写广播**。  
-> 排查抓包失败时，先确认入口有没有生效，再查 CA 信任，最后才查路径白名单与 auxiliary 归类。
+> 记住闭环：**观察入口（Base URL / Proxy Env / 配置文件 / App 启动参数 / 本地 transcript）→ TLS 终结（仅 forward）→ 拼装落库 → Live 双写广播**。  
+> 排查“看不到对话”时，先确认入口有没有生效：代理客户端查 CA 与路径白名单；Cursor 查本机 `agent-transcripts` 是否在增长。

@@ -53,9 +53,14 @@ claude-tap export --session-id <id> --format html
 | 没有可靠的 base URL override | forward |
 | OAuth / subscription backend | forward |
 | Codex App 桌面端 | forward（仅支持 forward） |
+| Cursor CLI / IDE | 不走代理：监听本地 `agent-transcripts` |
 | 想精确控制路径映射 | reverse |
 
-不确定时优先试 forward。它能覆盖更多多 endpoint 场景，但前提是客户端遵循 proxy env、信任本地 CA，并且真正发起模型请求的进程继承了这些环境变量。
+不确定时优先试 forward。它能覆盖更多多 endpoint 场景，但前提是客户端遵循 proxy env、信任本地 CA，并且真正发起模型请求的进程继承了这些环境变量。Cursor 没有代理模式可切，只用 `--tap-client cursor`。
+
+### Q: Cursor 的 Dashboard 为什么没有账单级 Token？
+
+Cursor 的对话来自本机 `agent-transcripts` JSONL，这份底稿没有 API 的 input / output / cache 用量。viewer 里能看到对话和工具步骤；模型名、上下文占用估计只有本机 Cursor 状态能解析到时才会出现。
 
 ### Q: Forward proxy 需要安装证书吗？
 
