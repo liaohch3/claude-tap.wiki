@@ -37,7 +37,7 @@ OAuth 模式下 target 已经包含 Codex backend，客户端发来的 `/v1/resp
 
 ## Codex WebSocket
 
-Codex 可能通过 WebSocket 发送 Responses API 请求。普通 HTTP reverse proxy 如果没有 WebSocket 分支，就会漏掉关键上下文。
+WebSocket 和 SSE 的差别见 [[流式传输入门：SSE 与 WebSocket|SSE-and-WebSocket]]。Codex 可能通过 WebSocket 发送 Responses API 请求。普通 HTTP reverse proxy 如果没有 WebSocket 分支，就会漏掉关键上下文。
 
 `claude-tap` 的处理：
 

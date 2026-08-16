@@ -79,7 +79,7 @@ flowchart TD
 
 ## 第二车间：拼图师（Reassembler Layer）
 
-**职责**：把流式碎片还原成可分析的完整 JSON。
+**职责**：把流式碎片还原成可分析的完整 JSON。SSE 与 WebSocket 是什么、在 Trace 里怎么认，见 [[流式传输入门：SSE 与 WebSocket|SSE-and-WebSocket]]。
 
 ### SSE — `claude_tap/sse.py`
 
@@ -151,7 +151,7 @@ Cursor CLI / IDE 不经过代理车间。`cursor_transcript.py` 轮询本机
 
 ### Live / Dashboard — `claude_tap/live.py` + `shared_dashboard.py`
 
-- SSE 端点：`/events`、`/dashboard/events`
+- SSE 端点：`/events`、`/dashboard/events`（这是 Dashboard 推 Trace 的通道，不是模型 API 的 SSE；见 [[流式传输入门：SSE 与 WebSocket|SSE-and-WebSocket]] §7）
 - 默认共享面板端口：`19527`
 - 多会话可共用一个 dashboard 子进程
 

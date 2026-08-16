@@ -7,7 +7,7 @@
 大概率是部分流量没经过代理。常见原因：
 
 - **用了 reverse proxy，但客户端访问了多个上游。** Reverse proxy 只劫持一个 base URL 环境变量。如果客户端同时访问其他 endpoint（如 OAuth token endpoint、第二 provider），这些请求不会经过本地代理。
-- **客户端用了 WebSocket，但你以为只有 HTTP。** 有些客户端（如 Codex OAuth）会 upgrade 到 WebSocket。如果 trace 里只有初始 HTTP 握手，说明 WebSocket 流量可能被漏掉了。
+- **客户端用了 WebSocket，但你以为只有 HTTP。** 有些客户端（如 Codex OAuth）会 upgrade 到 WebSocket。如果 trace 里只有初始 HTTP 握手，说明 WebSocket 流量可能被漏掉了。管子本身见 [[流式传输入门：SSE 与 WebSocket|SSE-and-WebSocket]]。
 - **子进程没继承 proxy 环境变量。** 比如 Hermes `gateway start` 会启动 daemon，daemon 不继承 `HTTPS_PROXY`。
 
 **解法：** 切换到 forward proxy 模式（`--tap-proxy-mode forward`）。Forward proxy 通过 `HTTPS_PROXY` 覆盖更多出站 HTTPS 场景，不依赖单一 base URL；前提是客户端遵循 proxy env 并信任本地 CA。
