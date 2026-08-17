@@ -30,14 +30,14 @@
 | # | 标题 | 核心内容 |
 |---|------|---------|
 | [一](Claude-Code-Context-1) | 请求结构全解 | system prompt、messages、tools 数组、system-reminder 注入 |
-| [二](Claude-Code-Context-2) | Agent Loop 与运行时机制 | stop_reason 驱动循环、Prompt Cache、多模型调度 |
+| [二](Claude-Code-Context-2) | Agent Loop 与运行时机制 | stop_reason 驱动循环、三个缓存断点、adaptive thinking、单模型 + 旁路子请求、`role:"system"` 通告 |
 | [三](Claude-Code-Context-3) | 上下文压缩 | Compaction 触发（~80% 窗口）、count_tokens、Summary 格式 |
 | [四](Claude-Code-Context-4) | Skills 技能系统 | SKILL.md 格式、每轮注入 Skill 列表、触发路径 |
 | [五](Claude-Code-Context-5) | Memory 记忆系统 | MEMORY.md 索引注入、Write 落盘、跨会话持久化 |
 | [六](Claude-Code-Context-6) | Task 任务与后台通知 | TaskCreate/Update、task-notification XML、后台 Bash |
 | [七](Claude-Code-Context-7) | Plan Mode 与用户确认 | EnterPlanMode → Agent 调研 → Write 计划 → ExitPlanMode |
 | [八](Claude-Code-Context-8) | MCP 集成 | 内置工具之外追加 `mcp__<server>__<tool>`、tool_use 往返 |
-| [九](Claude-Code-Context-9) | Agent 子代理 | Sonnet 子循环、tool_result 折叠、双 Agent 并行交错 |
+| [九](Claude-Code-Context-9) | Agent 子代理 | 子循环、tool_result 折叠、双 Agent 并行交错;当前版本的 agent 类型清单见[（二）§4.2](Claude-Code-Context-2) |
 
 ---
 
@@ -51,6 +51,9 @@ claude-tap Dashboard 中的真实会话列表（按时间倒序；**Traces** = A
 
 | 会话标识 | 用户首问 | 记录数 | 系列中引用 |
 |----------|---------|--------|-----------|
+| `d4944d46` | （本系列的刷新工作本身） | 长会话（持续增长） | （一）（二），**当前版本基准** |
+| `0ad4a3b3` | 看一下PR 436是干什么的。 | 5 | （二）§4.1 标题预检 |
+| `b0e2b5e8` | （blob 未保留，仅响应侧可用） | 138 | （二）参照 |
 | `trace_231138` | [Image] 我本地的tntcloude的节点都是超时… | 28 | （一）（二）（四） |
 | `trace_172109` | /Users/youngcan/.../mcp_server.py … | 568 | （二）（五）（八） |
 | `trace_200510` | 我现在感觉我的算法卖点很离谱… | 108 | （六）（七）（九） |
@@ -61,7 +64,11 @@ claude-tap Dashboard 中的真实会话列表（按时间倒序；**Traces** = A
 | `session-ffcb08f5` | /Users/youngcan/.../holding_diagnostic.py … | 80 | （六）（八） |
 | `07e6c1e4…` | 低优先级：mcp_server.py 30m 拉取失败应降级… | 本地 JSONL | （五）§5.2 |
 
-> `trace_*` 为导入的 JSONL 文件（静态）；`session-*` 为 claude-tap 实时捕获（可能仍在增长）。`07e6c1e4…` 为 Claude Code 本地会话 JSONL（非 claude-tap 代理 trace）。`trace_222031` 从 Wyckoff 长会话**中段**导出（首条 API 记录 msgs=223）；表中「用户首问」取自 Turn 1 历史里最早的用户消息，与 Dashboard 摘要（Agent 折叠报告开头）不同。
+> 当前 trace 库里走 `/v1/messages` 的 Claude Code 会话只有 **3 条**（`d4944d46` / `b0e2b5e8` / `0ad4a3b3`）；库中其余会话是 Cursor（`/cursor/transcript/...`，model 为 grok 系）与云效 MCP（`/ai/mcp`，无 model/messages），**不要计入 claude 会话统计**。`b0e2b5e8` 在 `record_blobs` 中 0 行，其请求侧 tools 数组已不可解引用，只有响应侧可用。
+>
+> **引用规范**：`d4944d46` 是一条仍在增长的实时会话，因此各章**不以总轮次为论据**。协议结构类结论（缓存断点、请求组装、旁路形态）在每一轮请求里都成立，引用时指向具体轮次作为例证；比例类结论用约数；取决于任务内容的数字（工具调用分布）须标注为本例特征。
+>
+> `trace_*` 为导入的 JSONL 文件（静态）；`session-*` / `d4944d46` 为 claude-tap 实时捕获（可能仍在增长）。`07e6c1e4…` 为 Claude Code 本地会话 JSONL（非 claude-tap 代理 trace）。`trace_222031` 从 Wyckoff 长会话**中段**导出（首条 API 记录 msgs=223）；表中「用户首问」取自 Turn 1 历史里最早的用户消息，与 Dashboard 摘要（Agent 折叠报告开头）不同。
 
 ---
 
@@ -76,6 +83,9 @@ claude-tap Dashboard 中的真实会话列表（按时间倒序；**Traces** = A
 | `ReadMcpResourceTool` 实际返回 | MCP server 未暴露 resources |
 | Streaming/SSE 中断恢复 | T117 观测到中断，但恢复机制未实锤 |
 | Skill tool_use 调用 | 所有 trace 中模型均未主动调用 `Skill` tool |
+| **Prompt Cache 的真实计价** | 当前版本 trace 经第三方中转，网关回填的 `usage` 不符合官方三桶语义（见[（二）§2.4](Claude-Code-Context-2)）。要复核成本需直连 `api.anthropic.com` |
+| **thinking 明文内容** | 当前版本响应中 thinking block 出现 0 次（`redact-thinking` beta + `clear_thinking` context management，无法区分成因） |
+| **Agent 子循环的报文形态** | 当前 trace 里 `Agent` 的工具定义、以及 6 种可选 agent 类型的清单**都在**（见[（二）§4.2](Claude-Code-Context-2)）。0 次调用的原因是本次会话的 system prompt 写了 "Do not call the AgentTool unless the user requested it" —— 属于**指令约束，不是版本变化**。要抓子循环报文需在没有该约束的会话里显式要求子代理 |
 
 ---
 
