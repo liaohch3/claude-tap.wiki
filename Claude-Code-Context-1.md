@@ -94,11 +94,7 @@ fallback-credit-2026-06-01
 | `/v1/messages?beta=true` | 主 Agent Loop | 上面 10 项 |
 | `/v1/messages/count_tokens?beta=true` | 估算当前上下文体积，服务压缩决策 | 只留 4 项：`claude-code-20250219`、`interleaved-thinking-2025-05-14`、`context-management-2025-06-27`、`token-counting-2024-11-01` |
 
-`count_tokens` 的请求体也是另一套形状：**只有 `model` / `messages` / `tools` 三个 key**，没有 `system`、没有 `stream`、没有 `thinking`、没有 `metadata`，`tools` 是空数组，`messages` 只有一条 user。它是纯计量调用，不是精简版对话。
-
-![侧栏中的 count_tokens 行：HTTP 404 也是一次真实观测](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/count-tokens-turn.png)
-
-> 本例链路上 `count_tokens` **全部返回 404**（网关未实现该端点，响应体是 `Invalid URL (POST /v1/messages/count_tokens)`）。CLI 照常继续，压缩照常触发——说明这是一次 **best-effort 预检**，失败不阻塞主循环。这一点在直连官方端点时应当返回 200；本文只能确认「失败不影响主流程」这半边。
+`count_tokens` 的请求体也是另一套形状：**只有 `model` / `messages` / `tools` 三个 key**，没有 `system`、没有 `stream`、没有 `thinking`、没有 `metadata`，`tools` 是空数组，`messages` 只有一条 user。它是纯计量调用，不是精简版对话。它在压缩链路里的角色见 [（三）](Claude-Code-Context-3)。
 
 下面按 `system` → `tools` → `messages` → `response` 拆开，最后补上主循环之外的旁路子请求（§6）与整体体积（§7）。
 
