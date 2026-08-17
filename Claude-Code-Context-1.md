@@ -2,7 +2,11 @@
 
 > 本文拆解 Claude Code 每次调用 Anthropic Messages API 时，请求里每个字段装了什么、响应怎么读。
 > 观测对象是 Claude Code CLI（`cc_entrypoint=cli`），模型 ID 为 `claude-opus-5`，计费头里的 `cc_version=2.1.233`。
-> 数据来自 [claude-tap](https://github.com/liaohch3/claude-tap) 抓到的真实 HTTP 往返。工具清单只写 **Claude Code 内置工具**；本机私有 MCP、私有 Skill、个人 `CLAUDE.md` 正文不进入本文。
+> 数据来自 [claude-tap](https://github.com/liaohch3/claude-tap) 抓到的**一条真实编码会话**的完整 HTTP 往返。工具清单只写 **Claude Code 内置工具**；本机私有 MCP、私有 Skill、个人 `CLAUDE.md` 正文不进入本文。
+>
+> **关于数字的口径**：本文给出的体积（system block 字符数、每个工具 description 的字节数）都不是「某一次观测」，而是**在该会话的每一次主循环请求上逐条比对后确认一致**的值——它们由 CLI 版本决定，不随会话变长而变化。凡是**随任务内容变化**的量（messages 体积、MCP 工具个数、被调用了哪些工具），文中都会明确标注。因此正文不以总轮次为论据，只在需要举例时指向具体某一轮。
+>
+> **一处已知的数据污染**：本条 trace 经由第三方网关转发，响应里的 `usage` 被网关改写过，token 与成本数字不可直接采信；**请求侧数据完整可信**。详见 [（二）§2.4](Claude-Code-Context-2) 与本文 §5.3。
 >
 > **系列目录**（[索引页](Claude-Code-Context-Index)）：
 > - **（一）请求结构全解** ← 本文
@@ -29,11 +33,13 @@ Claude Code 不是「发一条消息、收一条回复」的聊天。它是一�
 
 ![Viewer 顶部：累计 token 与 cache 命中](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/viewer-header-stats-opus5.png)
 
+> ⚠️ 上图顶栏的 **token / cache / 成本**数字来自响应 `usage`，而本条 trace 的 `usage` 被中间网关改写过。看结构可以，别拿这几个数字算钱。`Turns` 和 `Time` 是 claude-tap 自己数的，可信。
+
 ---
 
 ## 1. 请求概览
 
-主循环请求的骨架：
+主循环请求的骨架——这几个字段**每一次主循环请求都完整出现，取值也完全相同**：
 
 ```
 POST /v1/messages?beta=true
@@ -43,25 +49,32 @@ POST /v1/messages?beta=true
   "max_tokens": 64000,
   "stream": true,
   "thinking": { "type": "adaptive" },
+  "output_config": { "effort": "high" },
   "context_management": {
     "edits": [{ "type": "clear_thinking_20251015", "keep": "all" }]
   },
+  "metadata": { "user_id": "{\"device_id\":\"...\",\"account_uuid\":\"\",\"session_id\":\"...\"}" },
   "system": [ ... ],       // 3 个 text block
   "tools": [ ... ],        // 内置工具 + 可选 MCP 工具
   "messages": [ ... ]      // 对话历史，每轮递增
 }
 ```
 
-四个核心字段按变化频率分成两类：
+核心字段按变化频率分成三类：
 
 | 类别 | 字段 | 变化频率 | 说明 |
 |------|------|----------|------|
-| **静态上下文** | `system` | 几乎不变 | 身份 + 行为规则 + 会话开始时的环境快照 |
-| **静态上下文** | `tools` | 会话内基本不变 | 内置工具定义；若配置了 MCP，再追加 `mcp__<server>__<tool>` |
+| **静态上下文** | `system` | 会话内不变 | 身份 + 行为规则 + 会话开始时的环境快照 |
+| **静态上下文** | `tools` | 会话内不变 | 内置工具定义；若配置了 MCP，再追加 `mcp__<server>__<tool>` |
 | **动态上下文** | `messages` | 每轮追加 | 对话历史（文字、图片、tool_use、tool_result、客户端注入的 reminder） |
-| **控制参数** | `max_tokens` / `stream` / `thinking` | 固定 | 生成与推理配置 |
+| **控制参数** | `max_tokens` / `stream` / `thinking` / `output_config` / `context_management` | 固定 | 生成、推理与历史裁剪配置 |
+| **标识** | `metadata.user_id` | 会话内固定 | 内嵌 JSON 串，含 `device_id` 与 `session_id`；`account_uuid` 为空串 |
 
-请求头里常见的 `anthropic-beta`（一次观测快照，按逗号分隔）：
+`metadata.user_id` 里的 `session_id` 和 Claude Code 本地 transcript 的文件名是同一个 UUID——这是把 HTTP 抓包和本地会话记录对上号的锚点。
+
+`output_config.effort` 是配合 `effort-2025-11-24` beta 的推理力度档位。本例会话全程为 `"high"`。
+
+请求头里的 `anthropic-beta`（按逗号分隔，**主循环每一次请求都是这 10 项、顺序也一致**）：
 
 ```
 claude-code-20250219
@@ -78,32 +91,44 @@ fallback-credit-2026-06-01
 
 同一次会话里还会打到另一条路径：
 
-| 路径 | 作用 |
-|------|------|
-| `/v1/messages?beta=true` | 主 Agent Loop |
-| `/v1/messages/count_tokens?beta=true` | 估算当前上下文体积，服务压缩决策 |
+| 路径 | 作用 | beta 头 |
+|------|------|---------|
+| `/v1/messages?beta=true` | 主 Agent Loop | 上面 10 项 |
+| `/v1/messages/count_tokens?beta=true` | 估算当前上下文体积，服务压缩决策 | 只留 4 项：`claude-code-20250219`、`interleaved-thinking-2025-05-14`、`context-management-2025-06-27`、`token-counting-2024-11-01` |
+
+`count_tokens` 的请求体也是另一套形状：**只有 `model` / `messages` / `tools` 三个 key**，没有 `system`、没有 `stream`、没有 `thinking`、没有 `metadata`，`tools` 是空数组，`messages` 只有一条 user。它是纯计量调用，不是精简版对话。
 
 ![侧栏中的 count_tokens 行：HTTP 404 也是一次真实观测](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/count-tokens-turn.png)
 
-下面按 `system` → `tools` → `messages` → `response` 拆开。
+> 本例链路上 `count_tokens` **全部返回 404**（网关未实现该端点，响应体是 `Invalid URL (POST /v1/messages/count_tokens)`）。CLI 照常继续，压缩照常触发——说明这是一次 **best-effort 预检**，失败不阻塞主循环。这一点在直连官方端点时应当返回 200；本文只能确认「失败不影响主流程」这半边。
+
+下面按 `system` → `tools` → `messages` → `response` 拆开，最后补上主循环之外的旁路子请求（§6）与整体体积（§7）。
 
 ---
 
 ## 2. System Prompt（3 个 block）
 
-`system` 是数组，每个元素是一个 text block，可以独立标记缓存策略：
+`system` 是数组，每个元素是一个 text block，可以独立标记缓存策略。三个 block 的长度在**本例每一次主循环请求上都完全一致**：
 
-| Block | 内容 | 大小（一次观测） | 缓存 |
-|-------|------|------------------|------|
-| 0 | 计费元数据 | 70 chars | 不缓存 |
-| 1 | 身份声明 | 57 chars | `ephemeral` |
-| 2 | 行为规则（主体） | ~9,900 chars | `ephemeral` |
+| Block | 内容 | 长度 | `cache_control` |
+|-------|------|------|-----------------|
+| 0 | 计费元数据 | 70 chars | 无（不缓存） |
+| 1 | 身份声明 | 57 chars | `{"type":"ephemeral"}` |
+| 2 | 行为规则（主体） | 9,943 chars | `{"type":"ephemeral"}` |
 
-**Block 0 — 计费头**（不缓存，版本号会随 CLI 更新）：
+整个 `system` 数组序列化后约 **10.1 KB**。
+
+Block 0 之所以不打缓存断点，是因为它是**唯一会变的那一块**：CLI 热更新时版本尾号会跳。把它放在数组最前面且不缓存，后两块的缓存断点就不受版本号变动影响——这是一个把易变字段隔离在缓存前缀之外的设计。
+
+**Block 0 — 计费头**：
 
 ```
 x-anthropic-billing-header: cc_version=2.1.233.73d; cc_entrypoint=cli;
 ```
+
+本例会话跨了两天，其间 CLI 自我热更新过一次，尾号从 `.73d` 切到 `.8f7`，切换点在同一条会话中间（一次压缩之后的下一轮），主版本 `2.1.233` 不变。所以这个字段是**会话内可变**的少数例外，值得单独说明：分析长会话时不要假设它恒定。
+
+> 另有一个 `.40a` 尾号只出现在旁路子请求（WebSearch 的独立调用）上，与主循环交错但从不混入。见 §6。
 
 **Block 1 — 身份声明**（一句话，缓存）：
 
@@ -113,7 +138,23 @@ You are Claude Code, Anthropic's official CLI for Claude.
 
 ![身份声明 block](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/system-block-identity.png)
 
-**Block 2 — 行为规则**。这是 Claude Code 的运行时说明书，当前章节标题如下：
+**Block 2 — 行为规则**。这是 Claude Code 的运行时说明书。开头是一段不带标题的前言（542 chars），先给角色定位，再给一条安全边界：
+
+```
+You are an interactive agent that helps users with software engineering tasks.
+
+IMPORTANT: Assist with authorized security testing, defensive security, CTF
+challenges, and educational contexts. Refuse requests for destructive
+techniques, DoS attacks, mass targeting, supply chain compromise, or detection
+evasion for malicious purposes. Dual-use security tools (C2 frameworks,
+credential testing, exploit development) require clear authorization context:
+pentesting engagements, CTF competitions, security research, or defensive use
+cases.
+```
+
+值得注意的是这条安全规则的写法：它不是「拒绝所有安全相关请求」，而是**按授权上下文分流**——同一个能力（写 exploit、测凭据）在渗透测试 / CTF / 防御研究的语境里放行，在无授权语境里拒绝。判定责任交给模型的上下文理解，而不是关键词黑名单。
+
+前言之后是 7 个一级标题章节，末尾附 `gitStatus`：
 
 | 章节 | 内容概要 |
 |------|----------|
@@ -210,13 +251,15 @@ Note that this status is a snapshot in time, and will not update during the conv
 
 ### 2.7 Git 协议（嵌在 Bash 工具描述里）
 
-Commit / PR 的操作纪律**不在 system 主体**，而在 `Bash` 的 `description` 里。模型只有准备调用 Bash 时才会读到。当前 Bash 描述比早期版本短得多（约 1.3KB），但仍写明：
+Commit / PR 的操作纪律**不在 system 主体**，而在 `Bash` 工具 `description` 里的一个 `# Git` 小节。模型只有准备调用 Bash 时才会读到。整个 Bash description 只有 1,353 chars，其中 `# Git` 小节占了近一半：
 
-- 交互 flag（`-i`，例如 `git rebase -i`）不受支持
-- GitHub 操作走 `gh`
+- 交互 flag（`-i`，例如 `git rebase -i`、`git add -i`）不受支持
+- GitHub 操作走 `gh` CLI
 - 用户没要求就不要 commit / push；若在默认分支上，先开新分支
 - commit message 末尾：`Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>`
-- PR body 末尾带 Claude Code 生成标记
+- PR body 末尾：`🤖 Generated with [Claude Code](https://claude.com/claude-code)`
+
+这个放置方式本身是个设计取舍：Git 纪律只在模型真要跑 shell 时才占据注意力，代价是它和 system 主体的规则不在同一处，读 system prompt 读不出完整行为约束。
 
 ### 2.8 不在 `system` 里的东西
 
@@ -238,37 +281,39 @@ Commit / PR 的操作纪律**不在 system 主体**，而在 `Bash` 的 `descrip
 
 **关键设计**：不少行为规则不在 system 里，而在工具 description 里。Git 工作流就是例子。
 
-若本机配置了 MCP，`tools` 数组会在这 29 个之后再追加 `mcp__<server>__<tool>`。命名与往返见 [（八）](Claude-Code-Context-8)。本文不列举任何具体 MCP server。
+内置工具 **29 个**，名字与顺序在本例每一次主循环请求上完全一致。若本机配置了 MCP，`tools` 数组会在这 29 个之后再追加 `mcp__<server>__<tool>`；**MCP 工具的个数完全取决于本机配置，不是产品特征**。本文不列举任何具体 MCP server。命名与往返见 [（八）](Claude-Code-Context-8)。
 
-当前内置工具（按名字排序）：
+下表的 description 字节数是**逐请求比对确认一致**的精确值，不是估算：
 
-| 工具 | description 体积 | 必需参数 | 作用 |
-|------|------------------|----------|------|
-| `Agent` | ~1.8KB | `description`, `prompt` | 拉起子代理；`subagent_type: "fork"` 会继承当前对话 |
-| `Artifact` | ~8.7KB | 无（按 action） | 把 HTML/Markdown 发布成 claude.ai Artifact |
-| `AskUserQuestion` | ~1.8KB | `questions` | 真正需要用户做选择时提问 |
-| `Bash` | ~1.4KB | `command` | 跑 shell；`run_in_background` 做一次性后台任务 |
-| `CronCreate` / `CronDelete` / `CronList` | 2.6KB / 100 / 60 | cron 表达式或 job id | 会话内定时唤醒，不落盘 |
-| `DesignSync` | ~3.7KB | `method` | 与 claude.ai/design 的 design-system 项目同步 |
+| 工具 | description | 必需参数 | 作用 |
+|------|-------------|----------|------|
+| `Agent` | 1,811 | `description`, `prompt` | 拉起子代理；`subagent_type: "fork"` 会继承当前对话 |
+| `Artifact` | 8,746 | 无（按 action） | 把 HTML/Markdown 发布成 claude.ai Artifact |
+| `AskUserQuestion` | 1,786 | `questions` | 真正需要用户做选择时提问 |
+| `Bash` | 1,353 | `command` | 跑 shell；`run_in_background` 做一次性后台任务 |
+| `CronCreate` / `CronDelete` / `CronList` | 2,595 / 100 / 60 | cron 表达式或 job id | 会话内定时唤醒，不落盘 |
+| `DesignSync` | 3,724 | `method` | 与 claude.ai/design 的 design-system 项目同步 |
 | `Edit` | 360 | `file_path`, `old_string`, `new_string` | 精确替换；必须先 Read |
-| `EndConversation` | ~4.5KB | 无 | 仅用于持续辱骂或用户明确要求演示 |
-| `EnterPlanMode` / `ExitPlanMode` | ~4.0KB / ~1.8KB | 无 | 进入 / 退出 Plan Mode，见 [（七）](Claude-Code-Context-7) |
-| `EnterWorktree` / `ExitWorktree` | ~3.2KB / ~1.9KB | exit 时要 `action` | 会话切到隔离 git worktree |
+| `EndConversation` | 4,500 | 无 | 仅用于持续辱骂或用户明确要求演示 |
+| `EnterPlanMode` / `ExitPlanMode` | 4,011 / 1,849 | 无 | 进入 / 退出 Plan Mode，见 [（七）](Claude-Code-Context-7) |
+| `EnterWorktree` / `ExitWorktree` | 3,220 / 1,923 | exit 时要 `action` | 会话切到隔离 git worktree |
 | `ListAgents` | 749 | 无 | 列出可 `SendMessage` 的对象 |
-| `Monitor` | ~6.1KB | `description`, `timeout_ms`, `persistent` | 持续监听 stdout 或 WebSocket |
+| `Monitor` | 6,132 | `description`, `timeout_ms`, `persistent` | 持续监听 stdout 或 WebSocket |
 | `NotebookEdit` | 619 | `notebook_path`, `new_source` | 改 Jupyter 单个 cell |
-| `PushNotification` | ~1.4KB | `message`, `status` | 桌面 / 手机推送，终端前台时会跳过 |
+| `PushNotification` | 1,362 | `message`, `status` | 桌面 / 手机推送，终端前台时会跳过 |
 | `Read` | 790 | `file_path` | 读文件 / 图 / PDF / notebook |
 | `ReportFindings` | 574 | `findings` | 按宿主 UI 要求上报 code-review 发现 |
-| `ScheduleWakeup` | ~3.4KB | 无 | `/loop` 动态模式下的自调度 |
-| `SendMessage` | ~2.4KB | `to`, `message` | 给子代理或其他会话发消息 |
-| `Skill` | ~1.4KB | `skill` | 加载 skill 说明书，见 [（四）](Claude-Code-Context-4) |
-| `TaskOutput` | ~1.0KB | `task_id`, `block`, `timeout` | **已标记 DEPRECATED**：后台任务完成会走 `<task-notification>` |
+| `ScheduleWakeup` | 3,396 | 无 | `/loop` 动态模式下的自调度 |
+| `SendMessage` | 2,401 | `to`, `message` | 给子代理或其他会话发消息 |
+| `Skill` | 1,417 | `skill` | 加载 skill 说明书，见 [（四）](Claude-Code-Context-4) |
+| `TaskOutput` | 1,049 | `task_id`, `block`, `timeout` | **已标记 DEPRECATED**：后台任务完成会走 `<task-notification>` |
 | `TaskStop` | 378 | 无 | 停后台任务 / 子代理 |
 | `WebFetch` | 374 | `url`, `prompt` | 抓 URL 转 markdown，再用小模型回答 `prompt` |
 | `WebSearch` | 309 | `query` | 网页搜索 |
-| `Workflow` | ~19KB | 无 | 多 agent 编排脚本；**必须用户明确要求**才调用 |
+| `Workflow` | 19,290 | 无 | 多 agent 编排脚本；**必须用户明确要求**才调用 |
 | `Write` | 240 | `file_path`, `content` | 新建或整文件覆盖；已有文件必须先 Read |
+
+29 个 description 加起来 **73.4 KB**——比 system 主体（9,943 chars）大了 7 倍多。**Claude Code 的行为说明书主要写在工具里，不在 system 里**，这是读它设计时最容易看反的一点。其中 `Workflow` 一家就占 19.3 KB（26%），`Artifact` 8.7 KB，`Monitor` 6.1 KB；`Edit` / `Write` 这类高频工具反而最短（360 / 240）。篇幅不按调用频率分配，而按**误用代价**分配：Edit 用错只是报错重试，Workflow 用错要烧掉几十个子代理的 token。
 
 当前内置集里**没有**独立的 `Glob` / `Grep` / `TaskCreate` / `TaskUpdate` / `TaskList` / `TaskGet`。文件搜索走 `Read` + `Bash`（或子代理）；任务跟踪走 `Monitor` / `Cron*` / `ScheduleWakeup` / `<task-notification>`。
 
@@ -278,7 +323,7 @@ Commit / PR 的操作纪律**不在 system 主体**，而在 `Bash` 的 `descrip
 
 | 属性 | 值 |
 |------|-----|
-| 体积 | 790 chars |
+| description | 790 chars |
 | 参数 | `file_path`（必需）、`offset`、`limit`、`pages` |
 | 能力 | 读文件、图片、PDF、Jupyter Notebook |
 
@@ -292,7 +337,7 @@ Commit / PR 的操作纪律**不在 system 主体**，而在 `Bash` 的 `descrip
 
 | 属性 | 值 |
 |------|-----|
-| 体积 | 360 chars |
+| description | 360 chars |
 | 参数 | `file_path`、`old_string`、`new_string`（均必需）、`replace_all` |
 
 - **必须先 Read 再 Edit**
@@ -303,7 +348,7 @@ Commit / PR 的操作纪律**不在 system 主体**，而在 `Bash` 的 `descrip
 
 | 属性 | 值 |
 |------|-----|
-| 体积 | 240 chars |
+| description | 240 chars |
 | 参数 | `file_path`、`content`（均必需） |
 
 覆盖已有、且本轮还没 Read 过的文件会失败。局部改动用 Edit。
@@ -318,7 +363,7 @@ Commit / PR 的操作纪律**不在 system 主体**，而在 `Bash` 的 `descrip
 
 | 属性 | 值 |
 |------|-----|
-| 体积 | 1,353 chars |
+| description | 1,353 chars（含 `# Git` 小节） |
 | 参数 | `command`（必需）、`timeout`、`description`、`run_in_background`、`dangerouslyDisableSandbox` |
 
 - 工作目录在多次调用间保留；环境变量 / 函数不保留
@@ -331,7 +376,7 @@ Commit / PR 的操作纪律**不在 system 主体**，而在 `Bash` 的 `descrip
 
 | 属性 | 值 |
 |------|-----|
-| 体积 | 6,132 chars |
+| description | 6,132 chars |
 | 参数 | `description`、`timeout_ms`、`persistent`（均必需）；`command` 或 `ws` |
 
 - 一次性「等某个条件成立」→ Bash + `run_in_background` + `until`
@@ -346,7 +391,7 @@ Commit / PR 的操作纪律**不在 system 主体**，而在 `Bash` 的 `descrip
 
 | 属性 | 值 |
 |------|-----|
-| 体积 | 1,811 chars |
+| description | 1,811 chars |
 | 参数 | `description`、`prompt`（必需）；`subagent_type`、`model`、`isolation` |
 
 - 可用类型写在对话里的 `<system-reminder>` / agent-types 列表，不写在 system 主体
@@ -360,7 +405,7 @@ Commit / PR 的操作纪律**不在 system 主体**，而在 `Bash` 的 `descrip
 
 #### Workflow
 
-体积最大的内置工具（约 19KB）。它跑一段编排脚本（`agent()` / `pipeline()` / `parallel()`），在后台扇出多个子代理。
+description 最长的内置工具（19,290 chars，占 29 个工具总篇幅的 26%）。它跑一段编排脚本（`agent()` / `pipeline()` / `parallel()`），在后台扇出多个子代理。
 
 硬规则：只有用户明确要求多 agent 编排时才能调用。例如用户写了 `ultracode`、直接说「run a workflow / fan out agents」，或某个 skill 的说明书要求调用 `Workflow`。仅仅「这件事很适合并行」不够。
 
@@ -392,7 +437,9 @@ Skill 列表本身每轮由客户端注入，见 [（四）](Claude-Code-Context
 
 ## 4. Messages（对话历史）
 
-`messages` 是完整历史，每轮原样重传。角色只有 `user` / `assistant` / `system`。
+`messages` 是完整历史，每轮原样重传。角色有三种：`user` / `assistant` / `system`。
+
+**第三种角色值得单独强调**：Messages API 传统上只有 user / assistant 两种，`system` 是靠 `mid-conversation-system-2026-04-07` beta 开出来的**对话中途系统消息**。它出现在历史中间（不是顶层 `system` 字段），用来投递运行时通知。写 Claude Code trace 解析器时，**只判断 user/assistant 的代码会在这里漏数据**。协议层细节见 [（二）§1](Claude-Code-Context-2)。
 
 ### 4.1 四种 content
 
@@ -404,6 +451,8 @@ Skill 列表本身每轮由客户端注入，见 [（四）](Claude-Code-Context
 | `tool_result` | user | 上一次 tool_use 的执行结果 |
 
 一条 user 消息的 content 经常是数组：前面几块是 reminder，最后一块才是用户原话。
+
+> **一个反直觉之处**：所有客户端注入的内容——skill 列表、`CLAUDE.md`、日期变更、后台任务通知——在协议层面都长成 `role: "user"`。也就是说，「这句话是不是人打的」在报文里**读不出来，只能靠内容形态推断**。做 trace 分析时不要把 user 消息等同于用户输入。
 
 ### 4.2 历史怎么涨
 
@@ -595,59 +644,122 @@ Contents of {绝对路径} ({标签}):
 
 ![单轮 usage：input / output / cache read / cache create](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/request-usage-tokens.png)
 
+本例第一轮响应的 `usage` 原文：
+
 ```json
 {
   "input_tokens": 57847,
   "output_tokens": 692,
   "cache_read_input_tokens": 0,
-  "cache_creation_input_tokens": 35115
+  "cache_creation_input_tokens": 35115,
+  "credit_unit": "credit",
+  "credit_unit_plural": "credits",
+  "credit_usage": 1.6453889276948592
 }
 ```
 
-| 字段 | 含义 |
-|------|------|
-| `input_tokens` | 未命中缓存、按全价计的 input |
-| `output_tokens` | 模型生成（thinking + text + tool_use） |
-| `cache_read_input_tokens` | 从 prompt cache 读出的前缀 |
-| `cache_creation_input_tokens` | 本轮新写入 cache 的前缀 |
+官方语义下四个 token 字段的含义：
 
-总 input ≈ `cache_read + cache_creation + input_tokens`。cache read 单价约为普通 input 的 10%。分层计价的展开见 [（二）](Claude-Code-Context-2)。
+| 字段 | 含义 | 计价 |
+|------|------|------|
+| `input_tokens` | 既没命中缓存、也没写入缓存的那部分 input | 100% |
+| `cache_read_input_tokens` | 从 prompt cache 读出的前缀 | 10% |
+| `cache_creation_input_tokens` | 本轮新写入 cache 的前缀 | 125% |
+| `output_tokens` | 模型生成（thinking + text + tool_use） | output 价 |
+
+**关键点：前三者是互斥切分，加起来等于总 input**，不是「总量 + 其中命中了多少」。分层计价的展开见 [（二）§2](Claude-Code-Context-2)。
+
+> ⚠️ **本例的 `usage` 数字对不上这个语义。** 第一轮三项加起来是 92,962，但请求实际 input 只有约 5.8 万 token；`credit_unit` / `credit_usage` 也不是官方 Messages API 的字段。原因是这条 trace 经过第三方网关（响应头带 `x-new-api-version`、`x-oneapi-request-id`），网关按自己的口径重填了 `usage`：`input_tokens` 填的是**总 input**，`cache_read` 又被额外加了一遍。
+>
+> 所以：**`usage` 的字段名与结构可信，数值不可信。** 本文所有体积结论都取自**请求侧**（system / tools / messages 的实际字节数），不依赖 `usage`。如果你要复现成本分析，需要直连官方端点重新抓一次。
 
 ---
 
-## 6. 体积全景
+## 6. 旁路子请求
 
-一次主循环请求的量级（内置工具、不含 MCP、messages 仍较短时）：
+前面五节讲的都是**主循环**——那条 messages 只增不减、带完整 system 与 142 个工具的请求。同一条链路上还有另一类 `POST /v1/messages`，形状和主循环完全不同：
+
+| 特征 | 主循环 | 旁路子请求 |
+|------|--------|-----------|
+| `tools` | 142（29 内置 + 113 MCP） | 1（`web_search`，description 为空） |
+| `messages` | 每轮递增 | 恒为 1 条 |
+| `system` block 长度 | 70 / 57 / 9,943 | 70 / 57 / **57** |
+| `system` block 2 内容 | 完整行为规则 | `You are an assistant for performing a web search tool use` |
+| `cache_control` | block 1、2 打 `ephemeral` | **三块全不打** |
+| `thinking` | `{"type":"adaptive"}` | `{"type":"disabled"}` |
+| `cc_version` 尾号 | `.73d` → `.8f7` | `.40a` |
+
+这是 WebSearch 的独立执行调用：换一个极简 system、关掉 thinking、不打缓存（一次性调用，缓存无收益）。它和主循环在时间上交错，但**从不混入主循环的 messages**——`cc_version` 尾号的分布可以严格区分两者，本例中 `.40a` 与旁路调用**一一对应，零交错**。
+
+值得注意的是**旁路调用的次数与会话长度无关**：它只在模型真的调 WebSearch 时才发生，跟会话跑了多久没关系。所以不要拿「一条长会话里有几次旁路调用」推断任何产品行为。子请求的完整分类见 [（二）§4](Claude-Code-Context-2)。
+
+---
+
+## 7. 体积全景
+
+把一次主循环请求按 JSON 序列化后逐段量一遍：
 
 ```
 请求总负载
-├── system prompt:  ~10 KB（3 blocks；主体约 9.9KB）
-├── tools 定义:     内置 29 个，体积随 description 变化；Workflow / Artifact / Monitor 最重
-├── messages:       1 KB 起，只增不减（含图片后可达数百 KB）
-└── 其他元数据:     thinking / context_management / max_tokens
+├── system:    10.1 KB   —— 3 个 block（70 + 57 + 9,943 chars），会话内恒定
+├── tools:    106.3 KB   —— 内置 29 个（description 合计 73.4 KB + schema）
+│   └── + MCP:  本例另有 84.9 KB，完全取决于本机配置
+└── messages:  只增不减 —— 本例最短 22 KB、中位数约 160 KB、压缩触发前峰值 5.0 MB
 ```
 
-和早期「system 主体约 27KB、Bash description 约 12KB」的快照相比，当前把更多篇幅从 system / Bash 挪到了专用工具（`Workflow`、`Artifact`、`Monitor`、`Cron*`）。静态前缀仍然每轮重传，所以 Prompt Cache 还是主循环的成本开关。
+三个量级差得很开，值得记住的比例是：
+
+- **静态前缀（system + 内置 tools）约 116 KB，每一轮都原样重传。** 这就是 Prompt Cache 存在的全部理由——没有它，一条几百轮的会话要把这 116 KB 按全价买几百遍。
+- **MCP 是成本放大器。** 本例挂了一个 MCP server（113 个工具），凭空给每一轮加了 84.9 KB 静态前缀，比 29 个内置工具的 description 总量还多。挂 MCP 前值得先算一下这笔固定开销。
+- **messages 才是真正会爆的部分。** 从 22 KB 涨到 5 MB 是两个数量级，也是 [（三）](Claude-Code-Context-3) 里压缩机制存在的原因。
+
+顺带一个反直觉的结论：**行为规则的篇幅，system 主体（9,943 chars）只占 tools description（73.4 KB）的 1/7**。想搞清楚 Claude Code 为什么这么干活，读工具描述比读 system prompt 收获更大。
 
 ---
 
-## 7. 可观测事实 vs 推断
+## 8. 证据分级
 
-| 结论 | 来源 | 可信度 |
-|------|------|--------|
-| 主循环是 `POST /v1/messages?beta=true`，模型为 `claude-opus-5` | Viewer 侧栏 / 请求体 | ✅ 确定 |
-| `system` 仍是 3 个 block：计费头 + 身份 + 规则主体 | 请求体 | ✅ 确定 |
-| 规则主体当前章节为 Harness / Session-specific / Memory / Environment / Context management / Delivering work / Corrections | system block 2 原文 | ✅ 确定 |
-| 内置工具 29 个；无独立 Glob / Grep / TaskCreate | tools 数组 | ✅ 确定 |
-| `thinking` 为 `{ "type": "adaptive" }`，`max_tokens` 为 64000 | 请求体 | ✅ 确定 |
-| Skill / `# claudeMd` / 日期变更走 messages 里的 `<system-reminder>` | messages | ✅ 确定 |
-| `# claudeMd` 可同时带 user-global 与 project 两段，靠 `Contents of ... (标签)` 区分 | reminder 原文标签 | ✅ 确定 |
-| `AGENTS.md` 不经 claudeMd 自动注入，靠 Read | 公开仓库 Plan 阶段 | ✅ 确定 |
-| 同会话存在 `/v1/messages/count_tokens` | Viewer 路径过滤 | ✅ 确定 |
-| 响应仍是 thinking / text / tool_use，thinking 回传带 `signature` | 响应与下一轮 messages | ✅ 确定 |
-| `stop_reason=tool_use` 驱动继续 loop | 全系列 trace | ✅ 确定 |
-| 具体 beta 列表是否每个账号都一样 | 仅见 CLI 快照 | ⚠️ 高置信推断 |
-| MCP 工具个数与名字 | 随本机配置变化 | 不在本文展开 |
+三档：**✅ 报文实锤** = 请求 / 响应原文直接可读，且在本例每一次请求上比对一致；**⚠️ 结构推断** = 报文支持但需要一步推理；**❓ 未知** = 本条 trace 无法判定。
+
+### ✅ 报文实锤
+
+| 结论 | 来源 |
+|------|------|
+| 主循环是 `POST /v1/messages?beta=true`，模型为 `claude-opus-5` | 请求 path + body |
+| `system` 是 3 个 block，长度 70 / 57 / 9,943 chars，共约 10.1 KB | 请求体逐条比对 |
+| block 0（计费头）不打 `cache_control`，block 1、2 打 `ephemeral` | 请求体 |
+| 规则主体为一段前言 + 7 章（Harness / Session-specific guidance / Memory / Environment / Context management / Delivering work / Corrections）+ `gitStatus` | block 2 原文 |
+| 内置工具 29 个；无独立 Glob / Grep / TaskCreate | tools 数组 |
+| 29 个 description 合计 73.4 KB，`Workflow` 一家 19,290 chars | tools 数组 |
+| Git 纪律写在 `Bash` description 的 `# Git` 小节里，不在 system | Bash description 原文 |
+| `max_tokens: 64000`、`thinking: {"type":"adaptive"}`、`output_config: {"effort":"high"}`、`context_management` 带 `clear_thinking_20251015` | 请求体 |
+| `anthropic-beta` 为固定 10 项，主循环每次一致 | 请求头 |
+| `count_tokens` 请求体只有 `model`/`messages`/`tools`，beta 头换成另 4 项 | 请求体 + 请求头 |
+| `metadata.user_id` 内嵌 `device_id` 与 `session_id`，`account_uuid` 为空串 | 请求体 |
+| messages 里存在第三种角色 `role: "system"` | messages |
+| Skill / `# claudeMd` / 日期变更走 messages 里的 `<system-reminder>` | messages |
+| `# claudeMd` 可同时带 user-global 与 project 两段，靠 `Contents of ... (标签)` 区分 | reminder 原文标签 |
+| 响应是 thinking / text / tool_use，thinking 回传带 `signature` | 响应与下一轮 messages |
+| `stop_reason=tool_use` 驱动继续 loop | 响应体 |
+| WebSearch 旁路子请求用极简 system（block 2 只 57 chars）、`thinking: disabled`、不打缓存 | 请求体 |
+| 本例 `usage` 被网关改写：三项相加远超实际 input，且带非官方的 `credit_usage` | 响应体 + 响应头 |
+
+### ⚠️ 结构推断
+
+| 结论 | 推理依据 | 缺口 |
+|------|----------|------|
+| `cc_version` 尾号可用于区分主循环与旁路调用 | `.40a` 与旁路调用一一对应、零交错 | 只在本条 trace 上验证过 |
+| `count_tokens` 是 best-effort 预检，失败不阻塞 | 本例全部 404，CLI 照常继续、压缩照常触发 | 未见 200 响应的对照 |
+| `AGENTS.md` 不经 claudeMd 自动注入，靠模型自己 Read | 公开仓库 Plan 阶段的 TUI 录屏 | 未穷举所有 CLI 版本 |
+
+### ❓ 未知
+
+| 问题 | 为什么答不了 |
+|------|-------------|
+| 这 10 项 beta 是否每个账号 / 每个版本都一样 | 只有单一账号、单一 CLI 版本的样本 |
+| `usage` 的真实取值与成本 | 网关已改写，需直连官方端点重抓 |
+| `count_tokens` 正常返回时的响应体形状 | 本链路该端点未实现 |
+| MCP 工具个数与名字 | 完全取决于本机配置，不是产品特征 |
 
 ---
 
