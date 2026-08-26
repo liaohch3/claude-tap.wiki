@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="720" viewBox="0 0 1400 720" role="img" aria-labelledby="title desc">
+  <title id="title">Claude Code 压缩后的 continuation package</title>
+  <desc id="desc">一个可观察的压缩后请求包含四条消息：user 摘要、assistant 工具调用、user 工具结果，以及 runtime system message。</desc>
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#07111f"/>
+      <stop offset="1" stop-color="#1e1b4b"/>
+    </linearGradient>
+    <filter id="shadow2" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="9" stdDeviation="10" flood-color="#020617" flood-opacity="0.4"/>
+    </filter>
+    <marker id="arrow2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <rect width="1400" height="720" fill="url(#bg2)"/>
+  <text x="70" y="70" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="34" font-weight="700">压缩后的上下文：Summary 是锚点，不是唯一消息</text>
+  <text x="70" y="109" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="19">当前样本中首个可观察请求 · messages = 4</text>
+
+  <g filter="url(#shadow2)">
+    <rect x="70" y="165" width="1260" height="112" rx="22" fill="#0f172a" stroke="#3b82f6" stroke-width="2"/>
+    <rect x="94" y="188" width="122" height="66" rx="13" fill="#1d4ed8"/>
+    <text x="155" y="229" text-anchor="middle" fill="#eff6ff" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="21" font-weight="700">user</text>
+    <text x="250" y="211" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="21" font-weight="700">continuation prefix + Summary</text>
+    <text x="250" y="242" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="17">保留长期目标、关键决策、已完成工作与下一步</text>
+  </g>
+  <line x1="700" y1="278" x2="700" y2="314" stroke="#64748b" stroke-width="3" marker-end="url(#arrow2)"/>
+
+  <g filter="url(#shadow2)">
+    <rect x="70" y="324" width="1260" height="112" rx="22" fill="#0f172a" stroke="#8b5cf6" stroke-width="2"/>
+    <rect x="94" y="347" width="122" height="66" rx="13" fill="#6d28d9"/>
+    <text x="155" y="388" text-anchor="middle" fill="#f5f3ff" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="19" font-weight="700">assistant</text>
+    <text x="250" y="370" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="21" font-weight="700">text + Bash tool_use</text>
+    <text x="250" y="401" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="17">Agent Loop 从压缩后的上下文继续行动</text>
+  </g>
+  <line x1="700" y1="437" x2="700" y2="473" stroke="#64748b" stroke-width="3" marker-end="url(#arrow2)"/>
+
+  <g filter="url(#shadow2)">
+    <rect x="70" y="483" width="600" height="112" rx="22" fill="#0f172a" stroke="#10b981" stroke-width="2"/>
+    <rect x="94" y="506" width="122" height="66" rx="13" fill="#047857"/>
+    <text x="155" y="547" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="21" font-weight="700">user</text>
+    <text x="250" y="528" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="21" font-weight="700">tool_result</text>
+    <text x="250" y="559" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="17">保留最近的工具因果链</text>
+  </g>
+
+  <g filter="url(#shadow2)">
+    <rect x="730" y="483" width="600" height="112" rx="22" fill="#0f172a" stroke="#f59e0b" stroke-width="2"/>
+    <rect x="754" y="506" width="122" height="66" rx="13" fill="#b45309"/>
+    <text x="815" y="547" text-anchor="middle" fill="#fffbeb" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="19" font-weight="700">system</text>
+    <text x="910" y="528" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="21" font-weight="700">runtime message</text>
+    <text x="910" y="559" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="17">保留动态运行时状态</text>
+  </g>
+
+  <rect x="300" y="633" width="800" height="52" rx="26" fill="#172554" stroke="#3b82f6"/>
+  <text x="700" y="666" text-anchor="middle" fill="#dbeafe" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="19" font-weight="600">长期语义 + 短期因果链 → 原 Agent Loop 继续运行</text>
+</svg>
