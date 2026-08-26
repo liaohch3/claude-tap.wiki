@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="680" viewBox="0 0 1440 680" role="img" aria-labelledby="title desc">
+  <title id="title">Claude Code 上下文压缩生命周期</title>
+  <desc id="desc">Claude Code 客户端监测上下文预算，构造压缩请求；模型生成 Summary；客户端据此重建较短的上下文并继续 Agent Loop。</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1220"/>
+      <stop offset="1" stop-color="#172554"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="11" flood-color="#020617" flood-opacity="0.38"/>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#93c5fd"/>
+    </marker>
+  </defs>
+  <rect width="1440" height="680" fill="url(#bg)"/>
+  <text x="70" y="70" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="34" font-weight="700">一次上下文压缩的完整生命周期</text>
+  <text x="70" y="108" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="19">长历史 → Summary 请求 → 任务状态快照 → 续接上下文</text>
+
+  <g filter="url(#shadow)">
+    <rect x="70" y="175" width="300" height="165" rx="22" fill="#0f172a" stroke="#475569" stroke-width="2"/>
+    <circle cx="112" cy="218" r="21" fill="#334155"/>
+    <text x="112" y="225" text-anchor="middle" fill="#f8fafc" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="20" font-weight="700">1</text>
+    <text x="150" y="224" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="23" font-weight="700">上下文持续增长</text>
+    <text x="102" y="271" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="17">对话、tool_use、tool_result</text>
+    <text x="102" y="301" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="17">共同占用有效输入预算</text>
+  </g>
+  <line x1="370" y1="258" x2="455" y2="258" stroke="#93c5fd" stroke-width="4" marker-end="url(#arrow)"/>
+
+  <g filter="url(#shadow)">
+    <rect x="470" y="175" width="300" height="165" rx="22" fill="#0f172a" stroke="#f59e0b" stroke-width="2"/>
+    <circle cx="512" cy="218" r="21" fill="#b45309"/>
+    <text x="512" y="225" text-anchor="middle" fill="#fff7ed" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="20" font-weight="700">2</text>
+    <text x="550" y="224" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="23" font-weight="700">客户端触发压缩</text>
+    <text x="502" y="271" fill="#fcd34d" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="17">追加 Compaction Prompt</text>
+    <text x="502" y="301" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="17">发送完整 Summary 请求</text>
+  </g>
+  <line x1="770" y1="258" x2="855" y2="258" stroke="#93c5fd" stroke-width="4" marker-end="url(#arrow)"/>
+
+  <g filter="url(#shadow)">
+    <rect x="870" y="175" width="300" height="165" rx="22" fill="#0f172a" stroke="#8b5cf6" stroke-width="2"/>
+    <circle cx="912" cy="218" r="21" fill="#6d28d9"/>
+    <text x="912" y="225" text-anchor="middle" fill="#f5f3ff" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="20" font-weight="700">3</text>
+    <text x="950" y="224" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="23" font-weight="700">模型生成 Summary</text>
+    <text x="902" y="271" fill="#c4b5fd" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="17">把事件历史整理为</text>
+    <text x="902" y="301" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="17">结构化任务状态快照</text>
+  </g>
+
+  <path d="M1170 258 C1320 258 1320 440 1170 440" fill="none" stroke="#93c5fd" stroke-width="4" marker-end="url(#arrow)"/>
+
+  <g filter="url(#shadow)">
+    <rect x="870" y="390" width="300" height="165" rx="22" fill="#0f172a" stroke="#10b981" stroke-width="2"/>
+    <circle cx="912" cy="433" r="21" fill="#047857"/>
+    <text x="912" y="440" text-anchor="middle" fill="#ecfdf5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="20" font-weight="700">4</text>
+    <text x="950" y="439" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="23" font-weight="700">客户端重建上下文</text>
+    <text x="902" y="486" fill="#6ee7b7" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="17">Summary + 最近消息</text>
+    <text x="902" y="516" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="17">形成较短续接上下文</text>
+  </g>
+  <line x1="855" y1="472" x2="770" y2="472" stroke="#93c5fd" stroke-width="4" marker-end="url(#arrow)"/>
+
+  <g filter="url(#shadow)">
+    <rect x="470" y="390" width="300" height="165" rx="22" fill="#0f172a" stroke="#3b82f6" stroke-width="2"/>
+    <circle cx="512" cy="433" r="21" fill="#1d4ed8"/>
+    <text x="512" y="440" text-anchor="middle" fill="#eff6ff" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="20" font-weight="700">5</text>
+    <text x="550" y="439" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="23" font-weight="700">Agent Loop 继续</text>
+    <text x="502" y="486" fill="#93c5fd" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="17">继续推理与工具调用</text>
+    <text x="502" y="516" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="17">再次接近边界后重复压缩</text>
+  </g>
+  <path d="M470 472 C315 472 315 340 230 340" fill="none" stroke="#64748b" stroke-width="3" stroke-dasharray="9 8" marker-end="url(#arrow)"/>
+
+  <rect x="360" y="610" width="720" height="44" rx="22" fill="#172554" stroke="#3b82f6"/>
+  <text x="720" y="638" text-anchor="middle" fill="#dbeafe" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="18" font-weight="600">Session 连续性来自客户端注入的状态快照，而不是模型的跨窗口记忆</text>
+</svg>

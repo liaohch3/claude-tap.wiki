@@ -1,8 +1,8 @@
 # Claude Code 工作机制（三）：上下文压缩（Context Compaction）
 
-> 本文解释 Claude Code 如何在长任务中压缩旧对话、生成结构化交接摘要，并以较短的上下文继续 Agent Loop。
+> 本章直接分析 Claude Code 的压缩协议：何时触发、客户端与模型如何分工、Summary 如何生成，以及压缩后的 Agent Loop 如何续接。
 >
-> 文中的请求形态来自 Claude Code 2.1.233 的一条脱敏长会话：1,805 次 API 请求、19 次上下文压缩。它能证明该样本里的真实行为，但不代表所有模型、平台和后续版本都使用完全相同的阈值或模板。
+> 文中的请求形态来自 Claude Code 2.1.233 的一条脱敏长会话，共记录 1,805 次请求、19 次上下文压缩。样本可以证明该环境中的真实行为，但不代表所有模型、平台和后续版本都采用相同阈值或模板。
 
 **系列目录**：
 
@@ -18,56 +18,52 @@
 
 ---
 
-## 先给结论
+## 1. 压缩生命周期总览
 
-上下文压缩不是把最早的消息粗暴删掉，也不是模型提供商在窗口溢出后自动截断请求。当前样本显示，它是由 **Claude Code 客户端编排的一次摘要检查点**：
+Claude Code 的上下文压缩不是模型 API 在窗口溢出后自动截断历史，而是一次由客户端编排、由模型执行语义归纳、再由客户端重建上下文的完整流程。
 
-1. 正常 Agent Loop 累积了较长的 `messages`；
-2. 客户端在最后一条 user 消息中追加一段只允许输出文本的压缩指令；
-3. 模型返回 `<analysis>` 与 `<summary>` 两个文本区块；
-4. 客户端只提取 Summary，并加上“从上一段对话继续”的续接说明；
-5. 下一轮以较短的 continuation package 继续执行，而不是重新开始任务。
+![Claude Code 上下文压缩生命周期](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch3-compaction-lifecycle.svg)
 
-这个机制有三个关键特征：
+一次压缩可以拆成五步：
 
-- Summary 请求沿用主循环的完整 `system` 和 `tools`，通过追加指令把本轮约束为纯文本摘要任务；
-- 本样本压缩后的首个可观察请求包含 4 条 messages，由摘要、工具调用结果和运行时 system 消息共同组成；
-- `count_tokens` 即使连续失败，压缩仍然能够完成，说明它不是这条路径的硬依赖。
+1. 正常 Agent Loop 不断累积对话、工具调用和工具结果；
+2. 客户端在有效输入接近预算边界时启动压缩；
+3. 客户端把 Compaction Prompt 追加到当前历史，发起 Summary 请求；
+4. 模型把长历史整理成结构化 Summary；
+5. 客户端以 Summary 为锚点重建较短上下文，原来的 Agent Loop 继续运行。
 
-```mermaid
-flowchart LR
-    A[正常 Agent Loop<br/>messages 持续增长] --> B[客户端追加<br/>TEXT ONLY 压缩指令]
-    B --> C[模型生成<br/>analysis + summary]
-    C --> D[客户端提取 Summary<br/>添加 continuation 前缀]
-    D --> E[重建较短上下文]
-    E --> F[继续工具调用与推理]
-    F -->|再次变长| B
-```
+因此，一个 Session 可以跨越多次 Context Window。模型本身并没有获得隐藏的跨窗口记忆；它之所以能够继续任务，是因为 Claude Code 把上一段历史转换成任务状态快照，并在后续请求中重新注入。
 
 ---
 
-## 1. 压缩解决的不是“存储”，而是下一轮可用上下文
+## 2. 客户端与模型如何分工
 
-Claude Code 的每一轮主循环都会把历史对话、工具调用和工具结果继续带给模型。长任务因此会遇到两个压力：
+这套机制真正的执行者只有 Claude Code 客户端和模型。Messages API 是二者交换请求与响应的接口，并不是另一个负责压缩决策的组件。
 
-- **容量压力**：文件内容、Shell 输出和工具结果会快速扩大 `messages`；
-- **注意力压力**：即使仍未达到窗口上限，过长的历史也会让模型更难抓住当前目标、已完成事项和未决问题。
+| 阶段 | Claude Code 客户端 | 模型 |
+|------|--------------------|------|
+| 触发 | 监测上下文预算并启动压缩流程 | 不主动决定何时压缩 |
+| 构造请求 | 保留当前历史，追加 Compaction Prompt | 接收本轮完整上下文 |
+| 生成摘要 | 发送请求并等待响应 | 按模板提炼任务状态 |
+| 重建上下文 | 提取 Summary、添加续接说明、重组 messages | 不直接修改客户端历史 |
+| 继续执行 | 发送重建后的下一轮请求 | 根据新上下文继续推理和调用工具 |
 
-压缩的目标，是把“逐条发生过什么”改写成“继续完成任务还需要知道什么”。它牺牲部分原始细节，换取一个可继续工作的短上下文。
+这个边界解释了两个容易混淆的现象：
 
-### 用户侧看到什么
+- “压缩”不等于模型在服务端偷偷删除消息；下一轮发送哪些 messages 由客户端决定。
+- Summary 不是 Claude Code 用确定性代码生成的；语义取舍由模型完成，因此压缩天然可能丢失细节。
 
-压缩发生时，终端会显示 `Compacting conversation...`。这是最直接、也最不依赖协议细节的用户侧信号：
+---
+
+## 3. 触发边界与 Token 预算
+
+压缩发生时，终端会显示 `Compacting conversation...`：
 
 ![Claude Code 终端中的 Compacting conversation 状态](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-context-compaction-tui.png)
 
-进度条表示客户端正在运行压缩子流程。它不等同于某一个 API 请求的精确服务端进度，旁边的耗时和 token 变化也不应直接拿来反推上下文窗口大小。
+精确触发公式没有作为请求字段暴露。不过，19 次压缩前的有效输入高度集中，可以排除“固定 messages 数量触发”的简单规则。
 
-### 它何时触发
-
-精确触发公式没有作为请求字段暴露，但把 19 次压缩横向对齐后，可以做出一个高置信判断：**Claude Code 按有效上下文 token 预算触发压缩，而不是按 messages 数量或请求字节数触发。**
-
-这里把一次请求的有效输入定义为三个 usage 桶之和：
+本文把有效输入定义为三个 usage 桶之和：
 
 ```text
 effective_input = input_tokens
@@ -75,7 +71,7 @@ effective_input = input_tokens
                 + cache_creation_input_tokens
 ```
 
-Prompt Cache 会改变前缀的复用方式和计费，但被缓存的内容仍然属于模型本轮可见的逻辑上下文，因此不能只看 `input_tokens`。
+Prompt Cache 会改变前缀的复用与计量方式，但缓存内容仍然属于模型本轮可见的逻辑上下文，因此不能只观察 `input_tokens`。
 
 | 指标 | 19 次观测范围 | 中位数 |
 |------|---------------|--------|
@@ -86,35 +82,22 @@ Prompt Cache 会改变前缀的复用方式和计费，但被缓存的内容仍�
 | Summary 输出 | 11,557–16,987 tokens | 14,343 |
 | Summary 输入 + 输出 | 190,809–198,971 tokens | 194,659 |
 
-messages 数量相差 4.3 倍，序列化体积相差约 27 倍；压缩前有效输入却始终集中在约 165K–168K，标准差不到 1K。这个聚集程度很难由消息条数或字节数规则解释。
+messages 数量相差 4.3 倍，序列化体积相差约 27 倍，但压缩前有效输入始终集中在约 165K–168K。由此可以得到：
 
-与日志最吻合的行为模型是：
+- **可观察事实**：19 次压缩前的有效输入集中在 164,738–168,054 tokens；
+- **高置信推断**：本样本约在 167K 有效输入附近触发压缩；
+- **中等置信推断**：若该路径的有效窗口约为 200K，客户端可能预留约 33K，用于吸收当前轮新增内容、Compaction Prompt、Summary 输出和安全余量；
+- **未知**：有效窗口、生成预留和安全余量的精确计算公式。
 
-```typescript
-const effectiveTokens = inputTokens + cacheReadTokens + cacheCreationTokens
-
-if (effectiveTokens >= effectiveWindow - reservedHeadroom) {
-  compact()
-}
-```
-
-因此，可以把本样本里的触发线近似理解为 **167K 有效输入 token**。如果该路径采用约 200K 的有效窗口，那么客户端相当于提前预留约 33K，用于吸收当前轮新增的 assistant / tool 内容、加入压缩指令、生成 Summary，并留下安全余量。Summary 请求最终的输入与输出合计集中在 191K–199K，也支持“为摘要生成预留空间”的解释。
-
-这里的证据强度需要分层：
-
-- **高置信推断**：触发依据是有效 token 预算，样本触发线约为 167K；
-- **中等置信推断**：客户端使用“有效窗口减去生成预留”的方式计算触发线；
-- **未知**：有效窗口、预留额度和安全余量的精确公式，以及它们是否会随模型、配置和运行入口变化。
-
-由于本样本经过兼容网关，绝对 usage 数值仍可能被重写；但 19 个触发点的相对聚集非常稳定，足以支持上述近似判断，而不应把 167K 写成所有环境通用的硬编码常量。
+167K 是当前样本的近似触发线，不应被当作所有环境通用的硬编码常量。
 
 ---
 
-## 2. Summary 请求：仍然是一轮完整的 Claude Code 请求
+## 4. Compaction 请求的构造
 
-从请求外形看，Summary 请求仍然沿用 Claude Code 主循环的完整请求外壳。
+Summary 请求没有使用一套独立的“摘要 API”。它仍然是标准 Messages 请求，并复用正常 Agent Loop 的请求外壳。
 
-在第一次压缩前后的相邻两次请求中，以下部分完全相同：
+在第一次压缩前后的相邻请求中，以下字段保持一致：
 
 | 字段 | 正常主循环请求 | Summary 请求 |
 |------|----------------|--------------|
@@ -126,25 +109,208 @@ if (effectiveTokens >= effectiveWindow - reservedHeadroom) {
 | `thinking` | `{"type":"adaptive"}` | 相同 |
 | `context_management` | 仅 `clear_thinking` | 相同 |
 
-真正的差异集中在**最后一条 user 消息**：客户端保留原有 block，再追加第二个 text block，要求模型只生成压缩摘要、禁止调用工具。
+真正的变化位于最后一条 user message：客户端保留原有内容，再追加一个 6,361 字符的 text block，把本轮任务改成“只生成压缩摘要”。
 
-![当前 Summary 请求的结构](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch3-summary-request.svg)
+![Summary 请求的结构](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch3-summary-request.svg)
 
-这表明压缩阶段复用主请求外壳，并通过最后追加的任务指令临时改变本轮目标。完整工具表仍被发送，但追加指令明确要求不要使用它们。
+追加内容的第一句是：
 
-### 追加指令的关键约束
+```text
+CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.
+```
 
-这个新增 text block 共 **6,361 个字符**。`CRITICAL: Respond with TEXT ONLY...` 只是第一行，后面还有完整的任务目标、信息保留规则、九段 Summary 模板和输出示例。
+但这句话只是输出约束，不是某种模型与 Harness 之间的隐藏指令。后面还有完整的任务目标、信息保留规则、九段 Summary 模板和 XML 输出格式。就压缩这一步而言，模型厂商不需要识别专用“压缩操作码”；能够理解长上下文并可靠遵循自然语言格式约束的模型，就可以执行这项任务。
 
-它要求模型：
+同一请求里的 `context_management.clear_thinking` 只描述 thinking block 的上下文编辑策略。它与“把整段会话总结成 Summary”不是同一层机制。
 
-- 只返回文本，不调用任何工具；
-- 逐段检查用户请求、技术决策、文件变更、错误和用户反馈；
-- 原样保留安全相关约束，避免压缩后失效；
-- 严格区分真正的 user-role 消息与 assistant 引用或生成的伪对话；
-- 输出 `<analysis>` 与 `<summary>`，其中 Summary 固定包含九类续接信息。
+---
 
-下面保留本次样本中的完整原文与中文译文。折叠状态下不占用主阅读路径，需要核对协议细节时再展开。
+## 5. Summary 的输出契约
+
+Compaction Prompt 要求模型返回一个 text block，内部包含两个 XML 区块：
+
+```text
+<analysis>
+对压缩内容的整理过程
+</analysis>
+<summary>
+供后续 Agent Loop 使用的结构化任务状态
+</summary>
+```
+
+Summary 不是普通文章摘要，而是一份面向继续执行的状态快照。模板要求覆盖九类信息：
+
+| 区块 | 需要保留的状态 |
+|------|----------------|
+| Primary Request and Intent | 用户的主要请求与意图 |
+| Key Technical Concepts | 关键技术、架构与约束 |
+| Files and Code Sections | 读取、创建或修改过的文件及代码 |
+| Errors and Fixes | 已遇到的错误、修复方式与用户反馈 |
+| Problem Solving | 已解决问题和进行中的排查 |
+| All User Messages | 真正来自用户的消息 |
+| Pending Tasks | 明确要求但尚未完成的事项 |
+| Current Work | 压缩前正在进行的工作 |
+| Optional Next Step | 与最近任务直接一致的下一步 |
+
+Prompt 还特别要求逐字保留安全约束，并区分真正的 user-role message 与 assistant 生成或引用的伪对话。这些规则的目的，是减少压缩后出现权限漂移、任务漂移或角色误判。
+
+当前样本中的 19 次 Summary 请求均以 `stop_reason = end_turn` 完成，响应只有一个 text block，长度约 24K–34K 字符。Summary 本身并不短；它追求的是任务状态密度，而不是最小字符数。
+
+---
+
+## 6. 压缩后如何重建上下文
+
+本文把“压缩后用于继续 Agent Loop 的新 messages 组合”称为 **Continuation Context（续接上下文）**。它不是 Messages API 中的一种专有消息类型，只是对这组重建后上下文的描述。
+
+模型返回后，客户端会从响应中取出 Summary，并加入一段续接说明：
+
+```text
+This session is being continued from a previous conversation that ran out of context.
+The summary below covers the earlier portion of the conversation.
+```
+
+随后，客户端把它与近期仍需保留的消息共同组成下一轮上下文。在本样本第一次压缩后的首个可观察请求里，`messages` 共 4 条：
+
+1. `user`：续接说明、Summary 与运行时 reminder；
+2. `assistant`：文本和一个 `Bash` tool_use；
+3. `user`：对应的 tool_result；
+4. `system`：Claude Code 注入的运行时消息。
+
+![压缩后的续接上下文](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch3-continuation-package.svg)
+
+Summary 负责承载长期任务状态，最近消息负责维持短期因果链。压缩后，第二章介绍的 Agent Loop 并没有改变：assistant 仍然可以发起 tool_use，客户端仍然回填 tool_result，后续消息继续累积。
+
+这里能直接观察到的是“压缩后的首个请求包含 4 条 messages”。压缩刚落地时客户端内部是否存在更小的临时状态，以及它如何逐步形成这 4 条消息，没有在协议中暴露。
+
+---
+
+## 7. 压缩前后的信息对照
+
+压缩改变的首先是信息的组织形式：逐条事件历史被改写为结构化任务状态，再与最近的执行链组合。
+
+| 对照维度 | 压缩前 | 压缩后首个可观察请求 |
+|----------|--------|----------------------|
+| messages 数量 | 141 条 | 4 条 |
+| 主要载体 | 按时间排列的 user / assistant / tool 消息 | Summary + 最近消息 |
+| 长期状态 | 分散在整段历史中 | 集中到结构化 Summary |
+| 短期因果链 | 混在长历史尾部 | 由近期 tool_use / tool_result 保留 |
+| Agent Loop | 在长上下文上运行 | 在重建后的短上下文上继续 |
+
+从信息内容看，不同类别的处理方式并不相同：
+
+| 信息类别 | 压缩后的处理方式 |
+|----------|------------------|
+| 用户目标、关键决策、约束 | Prompt 明确要求写入 Summary |
+| 文件、代码、错误和修复 | 以结构化描述或关键片段保留 |
+| 待办和当前工作 | 被提升为独立区块，服务于继续执行 |
+| 最近的工具调用与结果 | 可以作为 Summary 之外的近期消息继续存在 |
+| 大段原始工具输出 | 通常只保留继续任务所需的结论或片段 |
+| 原始时序、措辞和局部细节 | 不保证逐项保留 |
+
+这不是可逆压缩。客户端无法从 Summary 恢复出原来的 141 条消息，模型也不再看到那些未被 Summary 或近期消息保留下来的细节。因此，Summary 更接近一次**有损的任务状态 checkpoint**，而不是原始历史的编码副本。
+
+上表描述的是 Prompt 要求与可观察请求结构；它不能证明模型在每一次压缩中都完整、准确地保留了每个目标或约束。
+
+---
+
+## 8. 多轮压缩与摘要继承
+
+本样本共发生 19 次压缩。压缩后的 Summary 会成为后续上下文的一部分；当上下文再次接近预算边界时，模型会基于“上一份 Summary + 后续新消息”重新生成一份新的 Summary。
+
+```text
+原始历史
+  → Summary A + 新消息
+  → Summary B + 新消息
+  → Summary C + 新消息
+  → ...
+```
+
+这不是只在旧摘要后追加增量日志，而是对当前可见上下文重新归纳。新的 Summary 可以吸收后续目标、修复和用户反馈，同时也会继承上一份 Summary 已经做出的信息取舍。
+
+因此，多轮压缩具有两个可观察方向：
+
+- **状态更新**：较新的目标、文件变更、错误和待办被重新纳入任务快照；
+- **信息递归改写**：较早细节只能通过上一份 Summary 继续传递，无法回到已经退出窗口的原始消息重新核验。
+
+“一定发生摘要漂移”无法仅凭请求结构证明；可以确认的是，多次压缩为误概括的继承和细节淡化提供了路径。代码、测试结果、提交状态和外部系统状态仍需要工具重新验证。
+
+---
+
+## 9. 可确认的边界与未知项
+
+| 结论 | 证据级别 |
+|------|----------|
+| 客户端在最后一条 user message 追加 TEXT ONLY 压缩指令 | **可观察事实** |
+| Summary 请求沿用完整 system、142 个 tools 和 64K `max_tokens` | **可观察事实** |
+| 模型返回 `analysis + summary`，客户端提取 Summary 并注入续接上下文 | **可观察事实** |
+| 当前样本共发生 19 次压缩 | **可观察事实** |
+| 压缩前有效输入集中在 164,738–168,054 tokens | **可观察事实** |
+| 压缩后的首个可观察请求包含 4 条 messages | **可观察事实** |
+| 64 次 `count_tokens` 均失败，但压缩仍然完成 | **可观察事实** |
+| 本样本约在 167K 有效输入附近触发 | **高置信推断** |
+| 客户端采用“有效窗口减去生成预留”计算触发线 | **中等置信推断** |
+| 精确窗口、预留额度和安全余量公式 | **未知** |
+| `count_tokens` 原计划参与哪一种客户端决策 | **未知** |
+| 压缩落地与下一次可观察请求之间的全部内部步骤 | **未知** |
+| 不同模型、配置和运行入口是否采用相同数值 | **未知** |
+
+---
+
+## 10. 协议证据附录
+
+### A. 19 次压缩的横向观测
+
+Summary 请求出现在以下请求序号：
+
+```text
+69, 141, 267, 320, 392, 488, 535, 625, 728,
+886, 1017, 1127, 1250, 1329, 1400, 1568,
+1609, 1670, 1748
+```
+
+| 观察项 | 结果 |
+|--------|------|
+| Summary 完成状态 | 19 次全部 `end_turn` |
+| 压缩前 messages 数 | 77–329 |
+| 压缩前有效输入 | 164,738–168,054 tokens |
+| Summary 输出长度 | 约 24K–34K 字符 |
+| Prompt Cache | Summary 请求可以命中缓存 |
+| 是否能够再次压缩 | 可以，当前样本连续发生 19 次 |
+
+### B. 第一次 Summary 请求的字段
+
+| 字段 | 值 |
+|------|----|
+| `system` | 3 blocks，长度 70 / 57 / 9,943 字符 |
+| `tools` | 142 个完整工具定义 |
+| `messages` | 141 |
+| `max_tokens` | 64,000 |
+| `thinking` | `{"type":"adaptive"}` |
+| `context_management` | `clear_thinking_20251015` |
+| 新增内容 | 最后一条 user message 追加 6,361 字符 Compaction Prompt |
+
+### C. `count_tokens` 的失败与回退
+
+整条会话中共有 64 次：
+
+```text
+POST /v1/messages/count_tokens
+```
+
+它们全部返回：
+
+```text
+invalid_request_error:
+Invalid URL (POST /v1/messages/count_tokens)
+```
+
+但 19 次 Summary 请求均完成，重建后的 Agent Loop 也继续运行。由此可以确认，`count_tokens` 在该路径中不是完成压缩的硬依赖。
+
+日志没有暴露客户端原本打算用这些计数做附件内联、预算分配还是其他判断，因此这里只记录相邻关系和回退结果，不把它们解释成某种确定的内部算法。
+
+### D. 完整 Compaction Prompt
+
+下面保留当前样本中的英文原文和中文译文。折叠状态下不占用正文阅读路径，需要核对协议细节时再展开。
 
 <details>
 <summary><strong>展开查看完整 Compaction Prompt 原文</strong></summary>
@@ -373,217 +539,6 @@ REMINDER: Do NOT call any tools. Respond with plain text only — an <analysis> 
 ```
 
 </details>
-
-第一句承担的是“本轮只允许文本输出”的强约束；真正告诉模型如何总结、保留什么以及怎样组织结果的，是后面整套模板。它不是模型与 Harness 之间的隐藏暗号，而是一份可由强指令遵循模型执行的自然语言任务规范。
-
-### 不要混淆两种 context management
-
-同一请求中还能看到：
-
-```json
-{
-  "context_management": {
-    "edits": [
-      {"type": "clear_thinking_20251015", "keep": "all"}
-    ]
-  }
-}
-```
-
-这个字段描述的是 thinking block 的上下文编辑策略。它与客户端发起的“把整段会话总结成 Summary”不是同一层机制。仅凭字段名就把自动压缩归因于 `context_management`，会把服务端上下文编辑和客户端会话摘要混在一起。
-
----
-
-## 3. 模型输出之后，客户端还会做一次后处理
-
-当前样本里的 19 次 Summary 请求全部以 `stop_reason = end_turn` 正常结束，响应都只有一个 text block，长度大约为 **24K–34K 字符**。
-
-模型原始输出的形态是：
-
-```text
-<analysis>
-压缩前对任务、变更和剩余工作的整理过程
-</analysis>
-<summary>
-用于后续上下文的结构化交接摘要
-</summary>
-```
-
-客户端不会把这段文本原封不动地塞回历史。它会提取 `<summary>`，去掉 XML 外壳，并添加标准续接说明：
-
-```text
-This session is being continued from a previous conversation that ran out of context.
-The summary below covers the earlier portion of the conversation.
-```
-
-后面才是 `Summary:` 正文。由此可以把压缩明确拆成两层：
-
-| 层次 | 负责方 | 作用 |
-|------|--------|------|
-| 语义压缩 | 模型 | 从长历史中提炼目标、关键事实、已完成工作和下一步 |
-| 协议重建 | Claude Code 客户端 | 验证输出、提取 Summary、添加续接前缀并重组 `messages` |
-
-这种分层很重要：模型负责“写什么”，客户端负责“怎样让下一轮继续”。
-
----
-
-## 4. 压缩后不是清空历史，而是重建 continuation package
-
-压缩后的最小消息数量没有作为协议字段暴露。在本样本第一次压缩后的首个可观察请求里，`messages` 是 4 条：
-
-1. `user`：运行时 reminder + Summary；
-2. `assistant`：文本 + 一个 `Bash` tool_use；
-3. `user`：对应的 tool_result；
-4. `system`：Claude Code 运行时插入的 system message。
-
-![压缩后的 continuation package](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch3-continuation-package.svg)
-
-这组结构说明两件事：
-
-- Summary 是新上下文的**锚点**，但不是新上下文中唯一允许存在的消息；
-- 压缩不会改变第二章介绍的 Agent Loop，工具调用、tool_result 和运行时 system turn 仍按原协议继续累积。
-
-这里应谨慎区分“压缩刚落地时客户端内部的最小状态”和“下一次能够观察到的 API 请求”。当前记录只能确认后者包含 4 条消息，不能据此还原两者之间所有未暴露的客户端步骤。
-
-### 为什么保留短期连续性
-
-如果压缩后只剩一份抽象 Summary，模型可能知道总体目标，却丢掉刚刚发起的工具调用、最新错误或运行时状态。把摘要与最近的未总结消息一起组成 continuation package，可以同时保留：
-
-- **长期语义**：任务目的、重要决策、已改文件、剩余工作；
-- **短期因果链**：刚刚调用了什么、结果是什么、运行时发生了什么。
-
-这也是“上下文压缩”比“清空对话后粘贴一段总结”更准确的原因。
-
----
-
-## 5. `count_tokens`：存在于流程附近，但失败不是硬阻塞
-
-第一次 Summary 请求完成后，客户端连续尝试了 5 次：
-
-```text
-POST /v1/messages/count_tokens
-```
-
-这 5 次都返回同一个错误：
-
-```text
-invalid_request_error:
-Invalid URL (POST /v1/messages/count_tokens)
-```
-
-整条会话里共有 64 次 `count_tokens`，全部失败；但 19 次压缩仍然全部完成，Agent Loop 也继续运行。
-
-```mermaid
-sequenceDiagram
-    participant C as Claude Code 客户端
-    participant M as Messages API
-    participant T as count_tokens
-
-    C->>M: 完整历史 + TEXT ONLY 压缩指令
-    M-->>C: analysis + summary / end_turn
-    loop 多次尝试
-        C->>T: POST /v1/messages/count_tokens
-        T-->>C: Invalid URL
-    end
-    Note over C: 使用回退路径完成上下文重建
-    C->>M: 较短 continuation package
-    M-->>C: 继续 text / tool_use
-```
-
-可以确定的是：
-
-- `count_tokens` 会出现在部分压缩附近；
-- 当前网关不支持该端点；
-- 失败没有中断 Summary 生成和后续续接。
-
-不能确定的是：客户端原本打算用这些计数做附件内联、预算分配还是其他判断。当前日志只显示这些请求与上下文重建在时间上相邻，没有足够证据证明它们控制某个具体的附件阈值，因此不把这种相关性写成因果结论。
-
-这个行为对兼容网关很有启发：实现 `messages` 但未实现 `count_tokens`，未必会让 Claude Code 完全不可用；不过会触发额外错误和回退路径，兼容性与效率仍可能受影响。
-
----
-
-## 6. 19 次重复压缩说明了什么
-
-本次长会话识别到的 Summary 请求位于以下请求序号：
-
-```text
-69, 141, 267, 320, 392, 488, 535, 625, 728,
-886, 1017, 1127, 1250, 1329, 1400, 1568,
-1609, 1670, 1748
-```
-
-把这些事件放在一起看，比只研究一次压缩更能说明机制：
-
-| 观察 | 19 次样本中的结果 | 能说明什么 |
-|------|------------------|------------|
-| Summary 是否完成 | 全部 `end_turn` | 当前样本没有依赖自动重试才能成功 |
-| 压缩前 messages 数 | 77–329 | 触发条件不是固定消息条数 |
-| 压缩前有效输入 | 164,738–168,054 tokens | 触发条件高度符合 token 预算 |
-| Summary 输出长度 | 约 24K–34K 字符 | 摘要本身也可能相当长 |
-| Prompt Cache | Summary 请求可命中缓存 | 压缩阶段可以复用已有请求前缀 |
-| `count_tokens` | 64 次全部失败 | 客户端存在可继续执行的回退路径 |
-| 是否可再次压缩 | 可以，连续发生 19 次 | Summary 会成为后续历史的一部分，并可再次被改写 |
-
-### 多次压缩不是增量日志
-
-第二次及后续压缩并不是简单在上一次 Summary 后面追加一段“自上次以来的变化”。模型看到的是当前仍在窗口里的完整 continuation context，其中可能已经包含上一次 Summary，然后重新生成一份新的结构化摘要。
-
-这有两个后果：
-
-- 摘要可以吸收后续的新目标、修复和错误，持续保持为一份最新交接文档；
-- 较早阶段的任务细节可能在反复改写中逐渐淡化，错误概括也可能被继承。
-
-因此，代码、测试结果、提交记录和外部系统状态仍应由工具重新验证，不能因为 Summary 写着“已经完成”就把它当作最终事实。
-
----
-
-## 7. 这个设计好在哪里，又付出了什么代价
-
-### 优点
-
-| 设计 | 收益 |
-|------|------|
-| 用结构化 Summary 代替简单截断 | 目标、决策、错误和待办比原始尾部截断更容易保留下来 |
-| Summary 与最近消息共同续接 | 同时保留长期任务语义和短期工具因果链 |
-| Summary 阶段沿用主循环请求外壳 | 减少额外配置分支，让本轮仍具备完整任务背景 |
-| 支持反复压缩 | 超长任务不必在一次窗口用完后强制结束 |
-| `count_tokens` 失败仍可继续 | 对端点缺失和网关差异具有一定容错性 |
-| TUI 显示压缩状态 | 用户能知道 Agent Loop 为什么暂时停顿 |
-
-### 代价与风险
-
-| 代价 | 具体表现 |
-|------|----------|
-| 额外延迟和 token 成本 | Summary 请求仍携带很长的历史、完整 system 与工具表 |
-| 有损信息压缩 | 原始措辞、局部错误和细粒度工具输出可能被省略 |
-| 摘要漂移 | 多次重写可能强化既有误解或淡化已建立的约束 |
-| 调试复杂 | 用户看到的是一段连续会话，底层却经历了多次上下文重建 |
-| 网关兼容差异 | `count_tokens` 等辅助端点缺失会触发错误和回退 |
-| 内部公式未暴露 | 模板、触发预算和上下文重建策略不能被外部调用方当作稳定 API |
-
-从 coding agent 的角度看，这个取舍是合理的：它优先保证“任务还能继续做”，而不是完整保存每一句历史。但对于高风险变更，摘要永远不能替代重新读取文件、运行测试和核对外部状态。
-
----
-
-## 8. 事实、推断与未知边界
-
-| 结论 | 证据级别 |
-|------|----------|
-| 客户端在最后一条 user 消息追加 TEXT ONLY 压缩指令 | **可观察事实** |
-| 当前 Summary 请求沿用完整 system、142 个 tools 和 64K `max_tokens` | **可观察事实** |
-| 模型返回 analysis + summary，客户端只把 Summary 注入续接上下文 | **可观察事实** |
-| 当前样本共 19 次压缩，压缩前为 77–329 条 messages | **可观察事实** |
-| 19 次压缩前有效输入集中在 164,738–168,054 tokens | **可观察事实** |
-| 压缩后的可观察请求可以包含 4 条 messages | **可观察事实** |
-| `count_tokens` 全部失败但压缩完成 | **可观察事实** |
-| 本样本约在 167K 有效输入附近触发 | **高置信推断** |
-| 触发线来自有效窗口减去约 33K 生成预留 | **中等置信推断** |
-| 精确的窗口、预留和安全余量公式 | **未知** |
-| `count_tokens` 原本参与哪一种客户端决策 | **未知** |
-| 压缩刚落地与下一次可观察请求之间的全部内部步骤 | **未知** |
-| 不同模型、配置和运行入口是否采用相同数值 | **未知** |
-
-这一章最重要的方法论不是把“167K”“142 个工具”或“19 次”当作通用常量，而是区分三层结论：日志直接呈现的事实、多个样本共同支持的推断，以及协议没有暴露的未知项。当前证据支持的稳定行为是：**Claude Code 在有效 token 预算接近上限时，用模型生成语义摘要，由客户端重建协议上下文，再让原来的 Agent Loop 继续运行。**
 
 ---
 
