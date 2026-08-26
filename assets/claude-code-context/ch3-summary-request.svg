@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1400" height="760" viewBox="0 0 1400 760" role="img" aria-labelledby="title desc">
   <title id="title">Claude Code 当前上下文压缩请求结构</title>
-  <desc id="desc">正常请求与压缩请求共用 system、tools、messages、max tokens 和 adaptive thinking；客户端仅在最后一条 user message 追加文本压缩指令，模型返回 analysis 和 summary。</desc>
+  <desc id="desc">正常请求与压缩请求共用 system、tools、messages、max tokens 和 adaptive thinking；客户端在最后一条 user message 追加一个 6361 字符的完整压缩提示词，模型返回 analysis 和 summary。</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#111827"/>
@@ -18,7 +18,7 @@
   <text x="70" y="110" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="19">Claude Code 2.1.233 · 脱敏协议结构</text>
 
   <g filter="url(#shadow)">
-    <rect x="70" y="155" width="760" height="530" rx="24" fill="#0f172a" stroke="#334155" stroke-width="2"/>
+    <rect x="70" y="155" width="760" height="565" rx="24" fill="#0f172a" stroke="#334155" stroke-width="2"/>
     <rect x="100" y="185" width="700" height="74" rx="14" fill="#1e293b"/>
     <circle cx="135" cy="222" r="13" fill="#60a5fa"/>
     <text x="165" y="214" fill="#f8fafc" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="20" font-weight="700">system</text>
@@ -29,22 +29,24 @@
     <text x="165" y="306" fill="#f8fafc" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="20" font-weight="700">tools</text>
     <text x="165" y="331" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="17">142 complete tool definitions</text>
 
-    <rect x="100" y="369" width="700" height="128" rx="14" fill="#1e293b" stroke="#f59e0b" stroke-width="2"/>
+    <rect x="100" y="369" width="700" height="185" rx="14" fill="#1e293b" stroke="#f59e0b" stroke-width="2"/>
     <circle cx="135" cy="406" r="13" fill="#f59e0b"/>
     <text x="165" y="398" fill="#f8fafc" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="20" font-weight="700">messages</text>
     <text x="165" y="423" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="17">141 messages · original history preserved</text>
-    <rect x="130" y="447" width="640" height="34" rx="8" fill="#422006"/>
-    <text x="150" y="470" fill="#fcd34d" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="15">+ CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.</text>
+    <rect x="130" y="443" width="640" height="91" rx="10" fill="#422006"/>
+    <text x="150" y="472" fill="#fde68a" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="18" font-weight="700">+ 完整 Compaction Prompt · 6,361 chars</text>
+    <text x="150" y="500" fill="#fcd34d" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="15">TEXT ONLY · 禁止工具 · 九段 Summary 模板 · XML 输出格式</text>
+    <text x="150" y="522" fill="#d6b867" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="13">CRITICAL... 只是完整任务说明的第一行</text>
 
-    <rect x="100" y="515" width="335" height="72" rx="14" fill="#1e293b"/>
-    <text x="130" y="545" fill="#cbd5e1" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="17">max_tokens</text>
-    <text x="130" y="570" fill="#f8fafc" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="20" font-weight="700">64,000</text>
-    <rect x="465" y="515" width="335" height="72" rx="14" fill="#1e293b"/>
-    <text x="495" y="545" fill="#cbd5e1" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="17">thinking</text>
-    <text x="495" y="570" fill="#f8fafc" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="20" font-weight="700">adaptive</text>
+    <rect x="100" y="572" width="335" height="62" rx="14" fill="#1e293b"/>
+    <text x="130" y="598" fill="#cbd5e1" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="16">max_tokens</text>
+    <text x="130" y="622" fill="#f8fafc" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="19" font-weight="700">64,000</text>
+    <rect x="465" y="572" width="335" height="62" rx="14" fill="#1e293b"/>
+    <text x="495" y="598" fill="#cbd5e1" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="16">thinking</text>
+    <text x="495" y="622" fill="#f8fafc" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="19" font-weight="700">adaptive</text>
 
-    <rect x="100" y="605" width="700" height="50" rx="14" fill="#172554"/>
-    <text x="130" y="637" fill="#bfdbfe" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="18">与上一轮相同的请求外壳</text>
+    <rect x="100" y="650" width="700" height="48" rx="14" fill="#172554"/>
+    <text x="130" y="681" fill="#bfdbfe" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="18">与上一轮相同的请求外壳</text>
   </g>
 
   <line x1="850" y1="420" x2="955" y2="420" stroke="#93c5fd" stroke-width="4" marker-end="url(#arrow)"/>
