@@ -211,7 +211,7 @@ Summary 负责承载长期任务状态，最近消息负责维持短期因果链
 
 压缩改变的首先是信息的组织形式：逐条事件历史被改写为结构化任务状态，再与最近的执行链组合。
 
-下面三组截图来自第一次压缩前后的相邻真实请求。截图裁掉了会话地址、本地路径、私人指令和 Summary 正文，只保留协议结构与公开片段。查看器把 `system` role 的运行时消息单独处理，因此界面显示的“139 / 3 条消息”分别对应原始请求数组中的“141 / 4 条 messages”。
+下面三组截图来自第一次压缩前后的相邻真实请求。截图裁掉了会话地址、本地路径、私人指令和与协议无关的项目细节；保留下来的消息内容均为日志原文，没有重新改写。查看器把 `system` role 的运行时消息单独处理，因此界面显示的“139 / 3 条消息”分别对应原始请求数组中的“141 / 4 条 messages”。
 
 ### 7.1 压缩前：长历史仍在正常 Agent Loop 中
 
@@ -223,7 +223,15 @@ Summary 负责承载长期任务状态，最近消息负责维持短期因果链
 58,764 + 106,826 + 1,317 = 166,907 tokens
 ```
 
-消息正文并没有被截进白皮书，但“141 条 messages + 166,907 tokens”已经给出了压缩前历史规模；其中包含多轮文本、tool_use 与 tool_result，而不是某一条异常大的单消息。
+下面从这 139 条可见消息中选取三条真正由用户输入的原文。它们不是连续消息，中间还穿插了大量 assistant、tool_use 和 tool_result；这里不把 141 条历史全部铺开。
+
+![压缩前 UserMessage 原文节选一](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch3-before-user-message-1.jpg)
+
+![压缩前 UserMessage 原文节选二](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch3-before-user-message-2.jpg)
+
+![压缩前 UserMessage 原文节选三](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch3-before-user-message-3.jpg)
+
+这几条短消息与工具结果共同累积，最终形成“141 条 messages + 166,907 tokens”的压缩前上下文。需要注意，API 中的 `user` role 不只承载人类输入，也会承载 tool_result 和部分运行时内容；上面三张图特意只选了真正由用户键入的消息。
 
 ### 7.2 压缩请求：历史未删，任务被改成生成 Summary
 
@@ -237,11 +245,23 @@ Summary 请求仍然保留 141 条原始 messages 和 142 个工具定义，但�
 
 模型随后输出 12,393 tokens 的 Summary。也就是说，Claude Code 先在约 166.9K 的正常请求后决定压缩，再用包含完整历史和压缩指令的约 178.4K 请求真正生成摘要。
 
+下面是 Summary 请求最后一条 user message 的原文交界处。它先保留已有 tool_result，紧接着追加 `CRITICAL: Respond with TEXT ONLY` 开头的 Compaction Prompt：
+
+![Summary 请求最后一条 UserMessage 的原文](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch3-summary-user-message-excerpt.jpg)
+
+这张图也说明 Compaction Prompt 不是一种新的 role 或独立 API 字段，而是追加在现有 user message 后面的 text block。截图只展示开头；完整 6,361 字符英文原文与中文译文见本章附录 D。
+
 ### 7.3 压缩后：首个请求只保留续接上下文
 
 ![压缩后首个可观察请求的消息规模](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch3-after-compaction-overview.jpg)
 
 压缩后的首个可观察请求只剩 4 条原始 messages：2 条 user、1 条 assistant、1 条 system。查看器显示的 3 条，是因为运行时 system message 不计入可见消息列表。第一条 user message 承载续接说明、Summary 与运行时 reminder；后面两条可见消息已经形成新的 assistant tool_use → user tool_result 因果链。
+
+下面直接展示第一条 user message 中的续接原文。它以固定说明开头，随后立刻进入模型刚生成的 Summary：
+
+![压缩后第一条 UserMessage 的续接原文](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch3-after-user-message-excerpt.jpg)
+
+这里“少”的是 messages 数量，不代表第一条消息本身很短。该 user message 包含两个 text block：未公开的运行时 reminder 约 2,046 字符；上图所在的“续接说明 + Summary”约 18,216 字符。客户端用这一条高密度状态快照替代了压缩前 141 条逐轮历史。
 
 该请求的有效输入为：
 
@@ -257,7 +277,7 @@ Summary 请求仍然保留 141 条原始 messages 和 142 个工具定义，但�
 
 ![压缩后客户端回填对应的工具结果](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch3-after-compaction-tool-result.jpg)
 
-第一条 user message 的 Summary 正文没有公开截图，因为其中包含具体项目状态和私人运行时指令；本章保留其角色、数量和协议组成，足以验证续接机制，又不会把私人会话内容带入对外文档。
+第一条 user message 的私人 runtime reminder 和完整 Summary 没有公开，因为其中包含具体项目状态与本地指令；本章展示的是原文开头和结构相关片段，并非改写后的示意文字。
 
 | 对照维度 | 压缩前 | 压缩后首个可观察请求 |
 |----------|--------|----------------------|
