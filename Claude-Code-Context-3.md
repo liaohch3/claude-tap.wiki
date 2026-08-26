@@ -2,7 +2,7 @@
 
 > 本章直接分析 Claude Code 的压缩协议：何时触发、客户端与模型如何分工、Summary 如何生成，以及压缩后的 Agent Loop 如何续接。
 >
-> 文中的请求形态来自 Claude Code 2.1.233 的一条脱敏长会话，共记录 1,805 次请求、19 次上下文压缩。样本可以证明该环境中的真实行为，但不代表所有模型、平台和后续版本都采用相同阈值或模板。
+> 文中的请求形态来自 Claude Code 2.1.233 的一条脱敏长会话，共记录 1,805 次请求、19 次上下文压缩。官方触发说明复核自 Claude Code 2.1.246。样本可以证明该环境中的真实行为，但不代表所有模型、平台和配置都采用相同阈值或模板。
 
 **系列目录**：
 
@@ -61,7 +61,30 @@ Claude Code 的上下文压缩不是模型 API 在窗口溢出后自动截断历
 
 ![Claude Code 终端中的 Compacting conversation 状态](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-context-compaction-tui.png)
 
-精确触发公式没有作为请求字段暴露。不过，19 次压缩前的有效输入高度集中，可以排除“固定 messages 数量触发”的简单规则。
+### 3.1 官方公开的边界
+
+Claude Code 2.1.246 的官方 CLI 已经把可配置边界公开到 `--help`：
+
+```text
+--autocompact <auto|tokens>
+Auto-compact window size (auto, or 100k–1M tokens)
+```
+
+`/autocompact` 对触发语义的说明更直接：
+
+> Auto-compact summarizes the conversation when context usage approaches this limit.
+>
+> The actual threshold is the minimum of this setting and your model's maximum context window.
+
+对应的含义是：上下文用量接近 Auto-compact Window 时启动压缩；真正生效的上限取“用户设置”和“模型最大上下文窗口”中的较小值。界面还说明，`auto` 会选择一个针对当前模型调校的窗口，并强烈建议优先使用它。
+
+官方更新记录也能印证它是模型窗口感知的机制：例如 [v2.1.117](https://github.com/anthropics/claude-code/releases/tag/v2.1.117) 修复了 1M 模型按 200K 计算而过早压缩的问题；[v2.1.223](https://github.com/anthropics/claude-code/releases/tag/v2.1.223) 则明确提到对原生 1M 模型和未知模型 ID 的窗口约束。
+
+官方已经公开了“接近哪个窗口”的规则，但没有公开 `auto` 对每个模型解析出的具体数值、提前预留量、usage 口径与完整触发公式。
+
+### 3.2 样本中的实际触发点
+
+19 次压缩前的有效输入高度集中，可以排除“固定 messages 数量触发”的简单规则。
 
 本文把有效输入定义为三个 usage 桶之和：
 
@@ -89,7 +112,7 @@ messages 数量相差 4.3 倍，序列化体积相差约 27 倍，但压缩前�
 - **中等置信推断**：若该路径的有效窗口约为 200K，客户端可能预留约 33K，用于吸收当前轮新增内容、Compaction Prompt、Summary 输出和安全余量；
 - **未知**：有效窗口、生成预留和安全余量的精确计算公式。
 
-167K 是当前样本的近似触发线，不应被当作所有环境通用的硬编码常量。
+167K 是当前样本的近似触发线，不应被当作所有环境通用的硬编码常量。把官方说明与实测放在一起，能够得到更完整的边界：**官方确认按 Token Window 管理；当前样本进一步显示，客户端没有等到窗口耗尽，而是在约 167K 有效输入处启动 Summary 流程。**
 
 ---
 
@@ -188,9 +211,58 @@ Summary 负责承载长期任务状态，最近消息负责维持短期因果链
 
 压缩改变的首先是信息的组织形式：逐条事件历史被改写为结构化任务状态，再与最近的执行链组合。
 
+下面三组截图来自第一次压缩前后的相邻真实请求。截图裁掉了会话地址、本地路径、私人指令和 Summary 正文，只保留协议结构与公开片段。查看器把 `system` role 的运行时消息单独处理，因此界面显示的“139 / 3 条消息”分别对应原始请求数组中的“141 / 4 条 messages”。
+
+### 7.1 压缩前：长历史仍在正常 Agent Loop 中
+
+![压缩前最后一个正常请求的消息规模](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch3-before-compaction-overview.jpg)
+
+这是启动 Summary 前最后一个正常请求。原始请求包含 141 条 messages，其中 139 条为 user / assistant 消息，另外 2 条为运行时 system 消息；同时仍携带 142 个工具定义。该轮有效输入为：
+
+```text
+58,764 + 106,826 + 1,317 = 166,907 tokens
+```
+
+消息正文并没有被截进白皮书，但“141 条 messages + 166,907 tokens”已经给出了压缩前历史规模；其中包含多轮文本、tool_use 与 tool_result，而不是某一条异常大的单消息。
+
+### 7.2 压缩请求：历史未删，任务被改成生成 Summary
+
+![第一次 Summary 请求的消息规模](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch3-summary-request-overview.jpg)
+
+Summary 请求仍然保留 141 条原始 messages 和 142 个工具定义，但最后一条 user message 已追加 Compaction Prompt。该请求的有效输入增长到：
+
+```text
+61,948 + 113,802 + 2,666 = 178,416 tokens
+```
+
+模型随后输出 12,393 tokens 的 Summary。也就是说，Claude Code 先在约 166.9K 的正常请求后决定压缩，再用包含完整历史和压缩指令的约 178.4K 请求真正生成摘要。
+
+### 7.3 压缩后：首个请求只保留续接上下文
+
+![压缩后首个可观察请求的消息规模](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch3-after-compaction-overview.jpg)
+
+压缩后的首个可观察请求只剩 4 条原始 messages：2 条 user、1 条 assistant、1 条 system。查看器显示的 3 条，是因为运行时 system message 不计入可见消息列表。第一条 user message 承载续接说明、Summary 与运行时 reminder；后面两条可见消息已经形成新的 assistant tool_use → user tool_result 因果链。
+
+该请求的有效输入为：
+
+```text
+60,180 + 27,773 + 11,287 = 99,240 tokens
+```
+
+相较压缩前的 166,907 tokens，首个续接请求减少约 40.5%。它没有降到只有十几 K，是因为新请求除 Summary 外，仍然携带 system prompt、142 个工具定义和需要续接的近期消息。
+
+下面是压缩后继续执行的公开片段。它不是另一套“压缩模式”，而是普通 Agent Loop 已经恢复：
+
+![压缩后 assistant 继续执行并调用工具](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch3-after-compaction-assistant.jpg)
+
+![压缩后客户端回填对应的工具结果](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch3-after-compaction-tool-result.jpg)
+
+第一条 user message 的 Summary 正文没有公开截图，因为其中包含具体项目状态和私人运行时指令；本章保留其角色、数量和协议组成，足以验证续接机制，又不会把私人会话内容带入对外文档。
+
 | 对照维度 | 压缩前 | 压缩后首个可观察请求 |
 |----------|--------|----------------------|
 | messages 数量 | 141 条 | 4 条 |
+| 有效输入 | 166,907 tokens | 99,240 tokens |
 | 主要载体 | 按时间排列的 user / assistant / tool 消息 | Summary + 最近消息 |
 | 长期状态 | 分散在整段历史中 | 集中到结构化 Summary |
 | 短期因果链 | 混在长历史尾部 | 由近期 tool_use / tool_result 保留 |
@@ -240,6 +312,9 @@ Summary 负责承载长期任务状态，最近消息负责维持短期因果链
 
 | 结论 | 证据级别 |
 |------|----------|
+| `--autocompact` 支持 `auto` 或 100K–1M tokens | **官方公开行为** |
+| 接近 Auto-compact Window 时触发，实际窗口受模型最大上下文限制 | **官方公开行为** |
+| `auto` 会选择针对当前模型调校的窗口 | **官方公开行为** |
 | 客户端在最后一条 user message 追加 TEXT ONLY 压缩指令 | **可观察事实** |
 | Summary 请求沿用完整 system、142 个 tools 和 64K `max_tokens` | **可观察事实** |
 | 模型返回 `analysis + summary`，客户端提取 Summary 并注入续接上下文 | **可观察事实** |
@@ -250,6 +325,7 @@ Summary 负责承载长期任务状态，最近消息负责维持短期因果链
 | 本样本约在 167K 有效输入附近触发 | **高置信推断** |
 | 客户端采用“有效窗口减去生成预留”计算触发线 | **中等置信推断** |
 | 精确窗口、预留额度和安全余量公式 | **未知** |
+| `auto` 对不同模型解析出的具体窗口值 | **未知** |
 | `count_tokens` 原计划参与哪一种客户端决策 | **未知** |
 | 压缩落地与下一次可观察请求之间的全部内部步骤 | **未知** |
 | 不同模型、配置和运行入口是否采用相同数值 | **未知** |
@@ -284,6 +360,7 @@ Summary 请求出现在以下请求序号：
 | `system` | 3 blocks，长度 70 / 57 / 9,943 字符 |
 | `tools` | 142 个完整工具定义 |
 | `messages` | 141 |
+| 查看器可见消息 | 139（另有 2 条 `system` role message） |
 | `max_tokens` | 64,000 |
 | `thinking` | `{"type":"adaptive"}` |
 | `context_management` | `clear_thinking_20251015` |
