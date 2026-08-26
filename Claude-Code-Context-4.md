@@ -1,13 +1,12 @@
-# Claude Code 工作机制（四）：Skills 技能系统
+# Claude Code 工作机制（四）：Skills 与 Commands——能力的渐进加载、调用与分发
 
-> 本文拆解 Claude Code 中 Skills（技能）系统的完整工作机制——从文件定义到运行时注入到模型调用。
-> 数据来源：[claude-tap](https://github.com/liaohch3/claude-tap) 抓取的 JSONL 日志（多项目会话；[WyckoffAgent](https://github.com/YoungCan-Wang/WyckoffTradingAgent) 开发相关样例见 [（五）](Claude-Code-Context-5)、[（八）](Claude-Code-Context-8)）。
+> 本文以 Claude Code 2.1.246、[官方 Skills 文档](https://code.claude.com/docs/en/skills)和实际 API 请求为基准，说明 Skills 如何被发现、选择、加载和执行。文中的请求截图来自一个最小只读样本；示例不依赖任何特定业务项目。
 >
 > **系列目录**：
 > - [（一）请求结构全解](Claude-Code-Context-1)
 > - [（二）Agent Loop 与运行时机制](Claude-Code-Context-2)
 > - [（三）上下文压缩](Claude-Code-Context-3)
-> - **（四）Skills 技能系统** ← 本文
+> - **（四）Skills 与 Commands** ← 本文
 > - [（五）Memory 记忆系统](Claude-Code-Context-5)
 > - [（六）Task 任务与后台通知](Claude-Code-Context-6)
 > - [（七）Plan Mode 与用户确认](Claude-Code-Context-7)
@@ -18,368 +17,437 @@
 
 ## 一句话总结
 
-Skill = 一个 Markdown 文件，通过 system-reminder 把"菜单"注入每轮请求，模型读到匹配项后调用 `Skill` tool，客户端再把完整 SKILL.md 内容注入对话——本质是 **prompt 的延迟加载**。
+Skill 是一个可被用户或模型选择的**能力包**：Claude Code 先让模型看到名称和描述，只有命中任务后才加载完整指令与配套资源，并可选择在主对话、子代理或后台任务中执行。
+
+因此，它的核心不是“Markdown 斜杠命令”，而是三件事：
+
+1. 用轻量元数据建立能力索引；
+2. 按需加载正文与资源，控制上下文成本；
+3. 把 Prompt、文件、工具约束和执行方式封装成可分发单元。
+
+![Skill 渐进加载流程](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch4-progressive-disclosure.svg)
 
 ---
 
-## 1. Skill 是什么
+## 1. Skill 在 Claude Code 中处于什么位置
 
-Skill 是 Claude Code 的扩展机制，允许用户用一个 Markdown 文件定义一段可复用的指令集（prompt），以 `/skill-name` 斜杠命令的形式触发。
+仅把 Skill 理解为“一段可复用 Prompt”已经不够准确。当前 Skill 至少包含三层：
 
-与硬编码在 CLI 二进制中的内置命令（如 `/compact`、`/model`）不同，Skill 完全是 **prompt-driven**——它的"能力"来自注入到对话中的文本，不涉及任何特殊代码路径。
+| 层次 | 解决的问题 | 典型内容 |
+|------|------------|----------|
+| 发现层 | Claude 怎么知道这项能力存在 | `name`、`description`、作用域、命名空间 |
+| 内容层 | 选中后具体应该怎么工作 | `SKILL.md`、脚本、参考资料、模板、图片等资源 |
+| 执行层 | 在哪里运行、能用什么 | 工具限制、模型与 effort、Hook、`inline` / `fork` / background |
 
-```
-┌─────────────────────────────────────────────────────────┐
-│                    能力扩展方式对比                        │
-├──────────────┬──────────────────┬───────────────────────┤
-│              │ 内置命令          │ Skill                 │
-├──────────────┼──────────────────┼───────────────────────┤
-│ 实现方式      │ TypeScript 代码   │ Markdown 文件         │
-│ 触发方式      │ CLI 解析 /xxx    │ Skill tool 调用       │
-│ 执行者        │ 客户端直接执行    │ 模型按 prompt 行动    │
-│ 用户可创建    │ ✗                │ ✓                     │
-│ 需要重启生效  │ 需要升级 CLI      │ 热加载，即改即用       │
-└──────────────┴──────────────────┴───────────────────────┘
-```
+Skill 本身通常不会给 Claude Code 增加一种全新的底层 I/O 能力。它主要组织模型已经拥有的工具，并告诉模型完成某类任务时应采用什么流程。需要访问新的外部系统时，通常仍由 MCP 或内置工具提供能力边界。
+
+这也是 Skill 值得独立成章的原因：它位于“Agent Loop 如何运行”和“具体工具如何连接”之间，是 Claude Code 的能力编排层。
 
 ---
 
-## 2. SKILL.md 文件格式
+## 2. 一个 Skill 是什么结构
 
-每个 Skill 是一个目录，包含一个 `SKILL.md` 文件：
+最小 Skill 只需要一个目录和一个 `SKILL.md`：
 
-```
+```text
 .claude/skills/
-└── my-skill/
+└── release-check/
     └── SKILL.md
 ```
 
-文件结构：
-
 ```markdown
 ---
-name: my-skill
-description: 一句话描述，会出现在模型看到的技能列表中
-user_invocable: true
+name: release-check
+description: Verify a release candidate before publishing. Use when the user asks for a release check or preflight.
+argument-hint: [version]
+allowed-tools:
+  - Read
+  - Grep
+  - Bash(git status *)
+  - Bash(git diff *)
 ---
 
-# My Skill
+# Release check
 
-这里是 Skill 的完整内容。
-当 Skill 被触发时，整段 Markdown 会被注入到对话中。
-模型会按照这里的指令行事。
+1. Confirm the requested version.
+2. Inspect the current diff and release metadata.
+3. Run the documented verification commands.
+4. Report blockers separately from warnings.
 ```
 
-### Frontmatter 字段
+Frontmatter 决定“怎么发现和运行”，正文决定“具体怎么做”。`description` 尤其重要：它既面向用户，也会进入模型可见的 Skill 列表，是模型判断是否需要调用该 Skill 的主要依据。
 
-| 字段 | 作用 | 默认值 |
-|------|------|--------|
-| `name` | 技能名称（即 `/name` 命令） | 目录名 |
-| `description` | 描述文本，注入到每轮的 skill 列表中供模型判断是否匹配 | 必填 |
-| `user_invocable` | 用户能否手动输入 `/name` 触发 | `false` |
-| `disable-model-invocation` | 设为 `true` 则模型无法主动调用（只能用户触发） | `false` |
-| `context` | `fork` 时以独立子 agent 执行，不污染主对话 | 内联注入 |
-| `agent` | `context: fork` 时使用的子 agent 类型 | — |
+### 2.1 不只是一个文件
+
+实际 Skill 可以把长资料和可执行内容拆到同一目录：
+
+```text
+release-check/
+├── SKILL.md
+├── scripts/
+│   └── verify-release.sh
+├── references/
+│   ├── release-policy.md
+│   └── rollback.md
+└── assets/
+    └── report-template.md
+```
+
+`SKILL.md` 充当入口和路由表，告诉模型在什么条件下读取哪个 supporting file。这样既能保留完整知识，又不必在 Skill 刚被选中时一次性把所有附件塞进上下文。
+
+这构成两级渐进加载：
+
+```text
+名称 + 描述
+    ↓ 命中任务后
+SKILL.md 正文
+    ↓ 执行中确有需要时
+scripts / references / assets
+```
+
+### 2.2 当前常用 Frontmatter
+
+下表不是为了让每个 Skill 都配置一遍，而是说明当前格式已经能够描述完整的执行边界：
+
+| 字段 | 作用 |
+|------|------|
+| `name` | Skill 名称，也是 `/name` 的基础 |
+| `description` | 列表中的能力说明，帮助用户发现，也帮助模型匹配任务 |
+| `argument-hint` | 在斜杠命令后提示参数形态 |
+| `user-invocable` | 为 `false` 时，不向用户提供斜杠入口，只允许模型选择 |
+| `disable-model-invocation` | 为 `true` 时，模型不能主动调用，只能由用户触发 |
+| `allowed-tools` | Skill 激活期间允许使用的工具集合 |
+| `disallowed-tools` | Skill 激活期间从工具集合中移除的工具 |
+| `model` / `effort` | 覆盖执行该能力时使用的模型或思考强度 |
+| `paths` | 把 Skill 限定到匹配的文件路径 |
+| `when_to_use` | 补充模型何时应选择该 Skill 的说明 |
+| `context` | `inline` 进入当前对话；`fork` 启动子代理 |
+| `agent` | `context: fork` 时指定代理类型 |
+| `background` | `fork` 时决定等待结果还是让结果稍后通过任务通知返回 |
+| `hooks` | Skill 激活期间注册事件 Hook |
+| `shell` | 指定 Skill 内联 Shell 块使用 `bash` 或 `powershell` |
+
+字段名使用连字符，例如 `user-invocable`，不是旧式的 `user_invocable`。
+
+### 2.3 动态内容
+
+Skill 可以接收参数、引用文件，也可以在模型看到正文前执行受支持的内联 Shell 表达式，把结果填入 Prompt。它适合注入短小、确定、与当前工作区有关的信息，例如当前分支或变更文件列表。
+
+但这也意味着 Skill 不再只是“静态说明”：内联命令属于客户端执行面，会受到权限和管理设置约束。团队发布 Skill 时，应把可执行行为写得足够显式，不要把有副作用的操作藏在加载阶段。
 
 ---
 
-## 3. 目录扫描与发现
+## 3. Claude Code 从哪里发现 Skills
 
-Claude Code 启动时扫描以下路径，合并形成当前会话的可用 skill 列表：
+当前 Claude Code 会从多种来源汇总能力：
 
-```
-优先级从高到低：
+| 来源 | 典型位置或形态 | 适用范围 |
+|------|----------------|----------|
+| 个人 | `~/.claude/skills/<name>/SKILL.md` | 当前用户的所有项目 |
+| 项目 | `.claude/skills/<name>/SKILL.md` | 当前仓库 |
+| 嵌套目录 | 子目录内的 `.claude/skills/` | 与目录或文件范围关联的工作 |
+| Plugin | Plugin 包中的 `skills/` | 随插件安装和升级 |
+| Enterprise | 组织管理的 Skills | 统一下发与策略控制 |
+| Synced | 从 Claude.ai、Cowork 或云端同步 | 跨设备或跨产品复用 |
+| Commands 兼容层 | `.claude/commands/*.md` | 旧式单文件斜杠命令 |
 
-1. 企业级（Enterprise managed settings）
-2. 个人级：~/.claude/skills/<name>/SKILL.md
-3. 项目级：.claude/skills/<name>/SKILL.md（向上递归到仓库根）
-4. --add-dir 附加目录中的 .claude/skills/
-5. 安装的 Plugin 中的 skills/
-6. CC 自带的 bundled skills（安装目录内）
-7. 兼容路径：.claude/commands/<name>.md（旧格式）
-```
+目录作用域会进入 Skill 的身份判断。当前 `Skill` 工具说明给出的例子是 `apps/web:deploy`：当作用域版和无作用域版同名时，模型应优先选择包含当前工作文件的、更具体的版本。
 
-**热加载**：Claude Code 监听 `~/.claude/skills/` 和 `.claude/skills/` 的文件变动，新增/修改/删除 Skill 在当前会话中即时生效，无需重启。
+Plugin Skill 使用 `plugin:skill` 命名空间，避免不同插件之间直接碰撞。
 
-**命名规则**：
+### 3.1 修改后是否必须重启
 
-- 目录名即命令名：`skills/deploy-prod/SKILL.md` → `/deploy-prod`
-- Plugin 技能带命名空间：`plugin-name:skill-name` → `/plugin-name:skill-name`
+Claude Code 支持对已有 Skill 的修改进行实时检测，通常不需要重启。但“热加载”不应被写成无条件保证：如果会话启动时顶级 skills 目录根本不存在，后来才新建这个目录，当前会话可能需要重启才能完成首次发现。
+
+更稳妥的操作判断是：
+
+- 修改已经被发现的 `SKILL.md`：通常可在当前会话生效；
+- 在已有 skills 目录中新增 Skill：通常会被动态发现；
+- 首次创建此前不存在的顶级 skills 目录：若列表没有出现，重启会话。
 
 ---
 
-## 4. 运行时机制：从文件到 API 请求
+## 4. 渐进加载：模型先看到什么
 
-### 4.1 注入 Skill 列表（每轮请求）
+### 4.1 第一阶段：只暴露索引
 
-每一轮 API 请求，Claude Code 客户端都会在 messages 的**首条 user 消息**头部插入一个 `<system-reminder>` text block，列出所有可用 skill 的名称和描述：
+Claude Code 不会把所有已安装 Skill 的全文永久放进 System Prompt。它先组装一个名称与描述列表，模型据此判断当前任务是否与某项能力匹配。
 
-![Skill 列表注入 — user 首条 content block](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-skill-list-injection.png)
+在 Claude Code 2.1.246 的请求中，这个列表出现在独立的 `role: "system"` 消息里：
 
 ```json
 {
-  "type": "text",
-  "text": "<system-reminder>\nThe following skills are available for use with the Skill tool:\n\n- smart-search: 基于 opencli 命令的智能搜索路由器...\n- code-review: Review the current diff for correctness bugs...\n- verify: Verify that a code change actually does what it's supposed to...\n...\n</system-reminder>"
+  "role": "system",
+  "content": "The following skills are available for use with the Skill tool:\n\n- code-review: Review the current diff...\n- simplify: Review the changed code..."
 }
 ```
 
-从 trace 观察到的数据：
+它不是 System Prompt 顶层 `system` 字段的一部分，也不是固定插入“首条 user message”的文本块。这里沿用了[第二章](Claude-Code-Context-2)介绍的中途 `role: "system"` 通告机制。
 
-| 指标 | 值 |
-|------|-----|
-| 注入位置 | 首条 user 消息的 content[0] |
-| 注入频率 | 每轮都注入（本次 trace 54/54 轮） |
-| 列表内容 | 完全相同（skill 列表在会话中未变化） |
-| 文本长度 | 7,590 字符 |
-| skill 数量 | 32 个（含 CC 内置 + 项目自定义 + 插件） |
-| 每个 skill | `- name: description`（描述截断上限 1,536 字符） |
+### 4.2 列表有动态预算
 
-> **为什么每轮都重复注入？** Skill 列表被缓存在 prompt cache 的固定前缀中（参见[第二章 · Prompt Cache](Claude-Code-Context-2)），实际只收取 `cache_read` 费用，不会重复计算输入 token。
+当前版本按模型上下文大小为 Skill 列表分配动态预算。默认配置把总列表预算设为上下文窗口字符数的大约 1%；单条描述还有默认字符上限，超长时会被缩短。
 
-### 4.2 Skill Tool 定义
+因此，不能再把某次会话观察到的“多少个 Skill、总共多少字符”写成协议常量。真正稳定的结论只有：
 
-在 tools 数组中，有一个专门的 `Skill` tool：
+- 全部 Skill 的名称和描述也有上下文成本；
+- Skill 越多、描述越长，模型的发现成本越高；
+- 超过预算时，客户端会缩短描述，而不是无限扩大菜单；
+- Prompt Cache 可以降低重复前缀的计算或计费成本，但不会让这段逻辑上下文消失。
+
+当前设置还允许用 `skillOverrides` 将某项 Skill 调整为：
+
+| 状态 | 模型可见 | 用户可输入 `/name` |
+|------|----------|--------------------|
+| `on` | 名称和描述可见 | 是 |
+| `name-only` | 只显示名称 | 是 |
+| `user-invocable-only` | 不进入模型的可选列表 | 是 |
+| `off` | 否 | 否 |
+
+这让组织和用户能够分别控制“模型能否自主选择”和“用户能否手动调用”。
+
+---
+
+## 5. 调用：用户与模型如何选择 Skill
+
+### 5.1 用户按名称调用
+
+用户可以输入 `/code-review`，也可以在自然语言中明确要求使用 `code-review`。当前 `Skill` 工具说明把两者都定义为一次调用请求。
+
+当客户端已经把斜杠命令展开，并在本轮放入 `<command-name>` 标记时，模型应直接遵循已经加载的内容，不再重复调用 `Skill`。这条防重复规则很重要：斜杠入口是用户界面，`Skill` tool call 是模型与运行时之间的协议，两者不应该造成两次加载。
+
+内置 CLI 命令要单独区分。`/help`、`/clear`、`/model` 等由客户端自身实现，不是 Skill，也不会因为有斜杠就经过 `Skill` 工具。
+
+### 5.2 模型按描述调用
+
+如果用户没有说出 Skill 名称，但请求与某项 `description` 明确匹配，模型可以先输出：
 
 ```json
 {
+  "type": "tool_use",
   "name": "Skill",
-  "description": "Execute a skill within the main conversation...",
-  "input_schema": {
-    "type": "object",
-    "properties": {
-      "skill": { "type": "string", "description": "The name of a skill from the available-skills list." },
-      "args": { "type": "string", "description": "Optional arguments for the skill" }
-    },
-    "required": ["skill"]
+  "input": {
+    "skill": "code-review"
   }
 }
 ```
 
-模型看到的关键约束（写在 tool description 中）：
+模型只能选择列表里实际存在的名称，不能猜一个 Skill。Plugin 和目录作用域 Skill 还必须使用完整命名空间。
 
-- **BLOCKING REQUIREMENT**：当 skill 匹配用户请求时，必须先调用 Skill tool 再做其他回复
-- 禁止猜测 skill 名称，只能用列表中出现的
-- 如果看到 `<command-name>` 标签说明 skill 已加载，不要重复调用
+下面这张图来自 2.1.246 的最小样本：用户按名称要求加载 `code-review`，模型响应只有一次 `Skill` 调用。系统提示词和其他消息均已收起，截图没有展示本机私有配置。
 
-### 4.3 调用与内容注入
+![模型调用 Skill 工具](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch4-model-invokes-skill.png)
 
-Skill 的完整生命周期：
-
-```
-用户输入 "/code-review"
-         │
-         ▼
-┌─────────────────────────────────┐
-│ 1. 客户端识别为 skill 命令         │
-│    (或模型自主判断需要某 skill)     │
-├─────────────────────────────────┤
-│ 2. 模型输出 tool_use:             │
-│    Skill({ "skill": "code-review" })│
-├─────────────────────────────────┤
-│ 3. 客户端读取 SKILL.md 文件        │
-│    执行 shell 预处理（!`cmd`）     │
-│    替换变量（$ARGUMENTS 等）       │
-├─────────────────────────────────┤
-│ 4. 渲染后的完整内容作为            │
-│    tool_result 注入对话            │
-├─────────────────────────────────┤
-│ 5. 模型按 SKILL.md 中的指令行动    │
-│    （执行步骤、调用工具等）         │
-└─────────────────────────────────┘
-```
-
-**变量替换**（在注入前执行）：
-
-| 变量 | 替换为 |
-|------|--------|
-| `$ARGUMENTS` | 用户传入的全部参数文本 |
-| `$ARGUMENTS[0]`, `$1` | 按空格分割的第 N 个参数 |
-| `${CLAUDE_SESSION_ID}` | 当前会话 ID |
-| `${CLAUDE_EFFORT}` | 当前 effort 设置 |
-| `${CLAUDE_SKILL_DIR}` | skill 所在目录的绝对路径 |
-
-**Shell 预处理**：SKILL.md 中 `` !`command` `` 格式的内联命令会被客户端直接执行，输出替换到文本中。这发生在模型看到内容之前。
-
-### 4.4 Compaction 后的重新注入
-
-当上下文压缩触发时，Claude Code 会将最近调用过的 skill 内容重新注入到压缩后的上下文中：
-
-- 每个 skill 最多保留前 5,000 tokens
-- 所有重新注入的 skill 总计不超过 25,000 tokens
-- 按最近调用时间排序，最近的优先
+这张图能证明“明确按名称请求”的协议路径。至于模型能否在完全没有名称提示时自主匹配，则由官方调用规则和工具说明支持；本样本没有把一次刻意诱导的测试包装成自然命中率实验。
 
 ---
 
-## 5. CC 预置 Skills 一览
+## 6. 加载：Skill 调用之后发生什么
 
-从 trace 的 skill 列表中可以区分出两类：Claude Code 自带的**内置 skill** 和用户/项目自定义的 skill。
+### 6.1 当前请求中观测到的形态
 
-### 5.1 内置 Skills（CC 安装自带）
+模型返回 `Skill` tool call 后，客户端查找对应的 Skill，解析 Frontmatter，并把正文带入下一次模型请求。
 
-这些 skill 随 Claude Code 安装包分发，所有用户都可用：
-
-| Skill 名称 | 触发场景 | 功能 |
-|------------|----------|------|
-| `init` | `/init` | 为当前项目生成 CLAUDE.md 文件（生成后由 [（一）§4.4.1](Claude-Code-Context-1#441-claudemd-指令claudemd) 的 `# claudeMd` 块 inline 进每轮请求） |
-| `code-review` | `/code-review` 或模型判断需要审查代码 | 审查当前 diff 的正确性 bug，支持 effort 级别和 `--comment` 发 PR 评论 |
-| `review` | 代码审查 | 通用代码审查 |
-| `security-review` | 安全审查 | 专注安全漏洞的代码审查 |
-| `verify` | `/verify` 或需要确认改动生效 | 构建并运行应用，验证改动是否如预期工作 |
-| `run` | `/run` 或启动应用 | 启动项目应用并观察运行状态 |
-| `loop` | `/loop 5m /foo` | 按间隔重复执行 prompt 或命令 |
-| `fewer-permission-prompts` | 减少权限弹窗 | 扫描使用记录，自动生成 settings.json 白名单 |
-| `claude-api` | 涉及 Claude API/SDK 代码 | 加载 API 参考资料，辅助构建和调试 Claude 应用 |
-| `update-config` | 配置 hooks/settings | 操作 settings.json，配置自动化行为和权限 |
-| `keybindings-help` | 自定义快捷键 | 修改 `~/.claude/keybindings.json` |
-| `find-skills` | "有没有 skill 能..." | 帮用户发现和安装社区 skill |
-
-### 5.2 第三方/插件 Skills（作者自己添加的）
-
-| Skill 名称 | 来源 | 功能 |
-|------------|------|------|
-| `smart-search` | 用户安装 | 基于 opencli 的智能搜索路由器 |
-| `opencli-oneshot` | 用户安装 | 单命令生成 OpenCLI adapter |
-| `opencli-explorer` | 用户安装 | 从零探索网站 API 并创建 adapter |
-| `opencli-usage` | 用户安装 | 运行已有的 73+ 个 opencli adapter |
-| `opencli-operate` | 用户安装 | 用 Chrome 操控网页 |
-| `doko` | 用户安装 | 用真实 Chrome 读取任意网页内容 |
-| `frontend-design` | 用户安装 | 生成高质量前端 UI 代码 |
-| `vercel-react-best-practices` | 用户安装 | React/Next.js 性能优化指南 |
-
-### 5.3 项目级 Skills（.claude/skills/ 中定义）
-
-| Skill 名称 | 功能 |
-|------------|------|
-| `e2e-test` | 运行 claude-tap E2E 测试 |
-| `real-e2e-test` | 真实环境 E2E 测试（pytest + tmux） |
-| `codex-e2e-test` | Codex CLI E2E 测试 |
-| `pr-preflight` | PR 合并前全面检查 |
-| `push-release` | 推送并触发 PyPI 发布 |
-| `translate-i18n` | 自动填充缺失的 i18n 翻译 |
-| `js-in-html-testing` | HTML 内嵌 JS 的两层测试 |
-| `legibility-check` | 校验文档结构和标准一致性 |
-| `demo-video` | 从 E2E 运行生成 GIF/MP4 |
-| `screenshot-validation` | 截图验证 |
-| `playwright-screen-recording` | Playwright 录屏 |
-
----
-
-## 6. 两种触发路径
-
-### 6.1 用户主动触发
-
-用户在聊天中输入 `/skill-name`，Claude Code 客户端直接识别为 skill 命令。
-
-此时不需要模型"判断"——客户端拦截输入，读取 SKILL.md，将渲染后内容注入为下一轮的 user 消息（带 `<command-name>` 标签），模型直接按指令执行。
-
-### 6.2 模型自主触发
-
-模型在处理用户请求时，参考 system-reminder 中的 skill 列表，判断某个 skill 匹配当前任务，输出：
+在本次 2.1.246 样本中，下一次 `/v1/messages` 请求的 `messages` 里出现了一条新的 user 文本，其中就是 `code-review` 的完整指令：
 
 ```json
-{ "type": "tool_use", "name": "Skill", "input": { "skill": "code-review", "args": "--comment" } }
+{
+  "role": "user",
+  "content": [
+    {
+      "type": "text",
+      "text": "`minimal prompt → single careful diff pass → ≤15 findings`\n\nYou are reviewing a pull request for real bugs..."
+    }
+  ]
+}
 ```
 
-客户端收到后：
-1. 查找对应 SKILL.md 文件
-2. 执行 shell 预处理和变量替换
-3. 将内容作为 `tool_result` 返回
-4. 模型在下一个 thinking block 中消化 skill 内容，然后按指令执行
+![Skill 正文加载进入下一次请求](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch4-skill-body-loaded.png)
 
-> **关键区别**：用户触发时 skill 内容在同一轮生效（注入到 user 消息）；模型触发时需要一个额外的 tool_use → tool_result 往返。
+这修正了一个容易被旧 trace 固化的认识：**当前样本不是把 Skill 正文包装成固定的 `tool_result` block，而是把渲染后的正文作为新的 user 文本送入下一次请求。**
 
----
+从模型的角度，关键语义没有变化：第一轮只知道能力名称，选中后才在下一轮获得完整做法。但做协议解析时，不能把“必然存在 `tool_result`”写成规则。
 
-## 7. 设计洞察
+### 6.2 加载时还会处理什么
 
-### 为什么 Skill 不放在 System Prompt 里？
+正文进入模型之前，客户端还可能完成：
 
-System Prompt 在会话开始时就固定了，而且体积有限。Skill 内容可能很长（一个 SKILL.md 可达数千字），如果把所有 skill 的完整内容都放在 system prompt 中，会：
+1. 参数替换；
+2. 受支持的内联 Shell 求值；
+3. 路径和来源解析；
+4. 工具、模型、effort 与 Hook 约束的应用；
+5. `inline`、`fork` 和 background 执行方式的选择。
 
-1. 浪费 token——大部分 skill 在一次会话中永远不会被触发
-2. 挤占有效上下文
+Supporting files 不等于自动全文注入。模型通常先获得 `SKILL.md`，再按入口中的指引使用 `Read` 等工具加载确实需要的资料。
 
-所以 Claude Code 选择了**延迟加载**：system-reminder 里只放"菜单"（名称 + 一句话描述），真正的"食材"在点单后才送上来。
+### 6.3 三种执行结果
 
-### 为什么每轮都重复注入列表？
+| 方式 | 上下文位置 | 结果如何返回 |
+|------|------------|--------------|
+| `context: inline` | 当前主对话 | 模型继续按 Skill 指令调用工具和回复 |
+| `context: fork`，前台等待 | 独立子代理 | 子代理完成后把结果返回主对话 |
+| `context: fork` + background | 独立后台子代理 | 先返回代理名称，结果稍后作为 Task notification 到达 |
 
-Prompt cache 使得重复注入几乎零成本。只要 skill 列表文本不变，它就一直在缓存前缀中，只产生 `cache_read` token 费用（比 input token 便宜 10 倍）。
+因此，“Skill = 把一段 Prompt 塞入主对话”只覆盖了第一种情况。当前 `Skill` 工具说明已经明确提示：有些 Skill 会在子代理运行，后台 Skill 不应被主模型重复调用或原地等待。
 
-### Skill vs MCP Server vs Hooks
+### 6.4 与上下文压缩的关系
 
-```
-┌──────────┬───────────────┬────────────────┬──────────────┐
-│          │ Skill         │ MCP Server     │ Hook         │
-├──────────┼───────────────┼────────────────┼──────────────┤
-│ 本质      │ 注入的 prompt │ 额外的 tool    │ 客户端脚本   │
-│ 执行者    │ 模型         │ 模型调用→服务端│ 客户端自动   │
-│ 触发      │ 用户/模型    │ 模型 tool_use  │ 事件驱动     │
-│ 能力边界  │ 模型能做的事  │ 服务端能做的事 │ shell 能做的 │
-│ 上手门槛  │ 写 Markdown  │ 写服务端代码   │ 写 shell     │
-│ 适用场景  │ 工作流/指令集 │ 外部数据/能力  │ 自动化触发器 │
-└──────────┴───────────────┴────────────────┴──────────────┘
-```
+完整 Skill 正文一旦进入主对话，就会成为上下文的一部分，和其他历史消息一样参与窗口占用与后续压缩。`fork` 则把大部分工作上下文隔离在子代理中。
+
+本章不再沿用“每个 Skill 固定保留 5K、合计固定 25K”之类没有在当前样本重新确认的数字。压缩如何生成继续工作包，见[第三章](Claude-Code-Context-3)；对 Skill 来说，稳定的设计原则是入口文件保持聚焦、长资料按需读取，而不是依赖某个私有重注入阈值。
 
 ---
 
-## 8. 实例：一个 Skill 从定义到执行的完整 trace
+## 7. Commands 为什么应该并入 Skills 讨论
 
-以本项目的 `e2e-test` skill 为例：
+Claude Code 仍兼容 `.claude/commands/*.md`，但官方已经把 Custom Commands 归入 Skills 的用户体验，并推荐新能力使用 `skills/<name>/SKILL.md`。
 
-**文件定义**（`.claude/skills/e2e-test/SKILL.md`）：
+| 维度 | Commands 兼容格式 | Skills 推荐格式 |
+|------|-------------------|-----------------|
+| 位置 | `.claude/commands/deploy.md` | `.claude/skills/deploy/SKILL.md` |
+| 用户入口 | `/deploy` | `/deploy` |
+| 组织方式 | 单 Markdown 文件 | 独立目录 |
+| Supporting files | 不适合 | 原生适合脚本、参考资料和资源 |
+| 渐进披露 | 内容集中在单文件 | 入口与长资料可分层加载 |
+| 新项目建议 | 仅为兼容或极简命令保留 | 默认选择 |
 
-```markdown
----
-name: e2e-test
-description: Run claude-tap end-to-end tests with pytest
-user_invocable: true
----
+这不是说 `/deploy` 这样的斜杠命令消失了，而是“斜杠命令”从一种独立扩展机制，变成了调用 Skill 的一个界面。
 
-# claude-tap E2E Test
+迁移通常只需要把：
 
-Run this skill after modifying core logic...
-
-## Steps
-
-1. Run the full test suite:
-   uv run pytest tests/test_e2e.py -v --timeout=120
-
-2. Read the output...
-3. If tests fail, check: ...
+```text
+.claude/commands/deploy.md
 ```
 
-**运行时呈现**：
+改成：
 
-1. **每轮注入的 skill 列表中**（7,590 字符文本的一行）：
-   ```
-   - e2e-test: Run claude-tap end-to-end tests with pytest
-   ```
+```text
+.claude/skills/deploy/SKILL.md
+```
 
-2. **用户输入 `/e2e-test` 后**，完整 SKILL.md 内容（不含 frontmatter）注入为 user 消息
-
-3. **模型行为**：读取 SKILL.md 中的 steps，依次调用 Bash tool 执行 pytest 命令
+然后补齐 `name`、面向触发场景的 `description`，再把脚本与长资料拆到同目录。已有 Commands 不必为了形式立刻重写，但新能力没有必要继续建立在旧目录上。
 
 ---
 
-## 9. 可观测事实 vs 推断
+## 8. Plugin 是分发层，不是 Skill 的同义词
 
-| 结论 | 可信度 |
-|------|--------|
-| Skill 列表每轮注入 user 首条 content block | ✅ trace_231138 54/54 轮 |
-| 列表长度 7,590 字符、32 个 skill | ✅ |
-| `Skill` tool 在 tools 数组中定义 | ✅ |
-| 模型从未主动调用 `Skill` tool | ✅ 全部 trace 无实例 |
-| Skill 列表走 Prompt Cache（cache_read） | ✅ 固定前缀 |
-| SKILL.md 遵循 agentskills.io 格式 | ✅ 文件内容可验证 |
-| `Skill` tool 调用后的 tool_result 格式 | ❓ 无调用实例 |
+Skill 描述一项能力，Plugin 则负责把多种扩展组件打成可安装和升级的包。一个 Plugin 可以同时包含：
+
+```text
+plugin/
+├── skills/
+├── agents/
+├── hooks/
+├── .mcp.json
+└── .claude-plugin/plugin.json
+```
+
+所以二者关系是：
+
+```text
+Plugin  ──分发──>  Skill + Agent + Hook + MCP 配置 + 其他资源
+```
+
+Plugin Skill 使用命名空间，便于第三方分发；但 Skill 的加载、调用和执行机制仍与本章相同。完整 Plugin 生命周期不需要塞进本章，只需把它理解成 Skill 的一个来源和容器。
 
 ---
 
-## 附：开放标准
+## 9. Skills、Memory、MCP、Hooks、Agents 的边界
 
-Claude Code 的 Skill 格式遵循 [agentskills.io](https://agentskills.io) 开放标准，其他 AI 编码工具（如 Cursor）也在采纳相同格式。这意味着一个 SKILL.md 文件可以在多个 agent 工具间复用。
+这些机制经常同时出现，但解决的不是同一个问题：
 
-MCP 在 trace 中的形态见 [（八）MCP 集成](Claude-Code-Context-8)。
+| 机制 | 它回答的问题 | 主要载体 | 典型生命周期 |
+|------|--------------|----------|--------------|
+| Skill | 这类任务应该怎么做 | 指令、脚本、参考资源与执行配置 | 被发现后按需加载 |
+| Memory | 跨会话应该记住什么 | 持久化事实与索引 | 跨会话存在，按相关性读取 |
+| MCP | Claude 能调用哪个外部系统 | 远程或本地工具协议 | 连接后作为工具暴露 |
+| Hook | 某个客户端事件发生时自动做什么 | 命令或 HTTP Hook | 事件驱动，不等模型选择 |
+| Agent | 这项工作应在哪个独立执行上下文完成 | 子代理配置与独立消息循环 | 任务级上下文 |
+| Plugin | 如何安装、升级和分发一组扩展 | 组件清单与包结构 | 安装级生命周期 |
+
+一个实际能力可以组合它们。例如：
+
+```text
+“发布版本” Skill
+    ├── 用 Skill 固化检查流程
+    ├── 用 MCP 查询发布平台
+    ├── 用 Hook 记录审计事件
+    ├── 用 Agent 隔离耗时验证
+    └── 用 Plugin 分发给团队
+```
+
+Memory 不应和 Skill 合并：Memory 保存“过去发生了什么或用户偏好什么”，Skill 规定“现在这类任务怎么执行”。即便两者都以文件和索引实现，生命周期也完全不同。
+
+---
+
+## 10. 协议证据附录
+
+### 10.1 `Skill` 工具说明的关键信息
+
+当前工具定义明确给模型四条规则：
+
+1. Skill 是为特定任务打包的一组指令；
+2. 可用项通过带一行描述的列表出现，匹配任务时应先调用；
+3. Skill 可能进入主对话，也可能在子代理或后台运行；
+4. 只能使用列表中的精确名称，已经出现 `<command-name>` 时不要重复调用。
+
+<details>
+<summary><b>展开查看 2.1.246 中的英文原文与中文翻译</b></summary>
+
+```text
+Invoke a skill.
+
+A skill is a packaged set of instructions the user or project has set up for a particular kind of task (deploy steps, a review checklist, a repo-specific workflow). Available skills appear in a system-reminder listing with one-line descriptions. When the task at hand is one a listed skill covers, call this tool first — the skill's instructions load into the turn for you to follow in place of your default approach; some skills instead run in a subagent and return the finished result. A skill that runs in the background returns only the agent's name — its result arrives later as a task notification, so don't wait on it or invoke it again in the meantime. Users may also ask for one by name (`/<name>`, or "slash command"); that's a request to invoke it.
+
+- `skill`: exact name from the listing, no leading slash. Plugin skills use `plugin:skill`. Directory-scoped skills are listed with a path prefix (`apps/web:deploy`); when both scoped and unscoped variants of a name exist, pick the one whose directory contains the files you're working on (most specific wins; unscoped otherwise).
+- `args`: optional arguments to pass through.
+
+Only names from the listing (or that the user typed explicitly) are valid. Built-in CLI commands (`/help`, `/clear`, …) aren't skills. If a `<command-name>` block is already present this turn, the skill is loaded — follow it directly rather than calling again.
+```
+
+**译文**：
+
+调用一个 Skill。
+
+Skill 是用户或项目为特定任务准备的一组打包指令，例如部署步骤、评审清单或仓库工作流。可用 Skill 以一行描述的列表出现；当任务与某项能力匹配时，应先调用它，让该 Skill 的指令进入本轮并取代默认做法。有些 Skill 会改在子代理中执行；后台 Skill 首先只返回代理名称，结果稍后通过任务通知到达，因此不要原地等待或重复调用。用户按名称或 `/name` 请求，也表示要调用该 Skill。
+
+`skill` 必须是列表中的精确名称，不带前导斜杠；Plugin 与目录作用域 Skill 要保留命名空间。`args` 用来透传可选参数。内置 CLI 命令不是 Skill；如果本轮已有 `<command-name>`，说明内容已经加载，应直接执行而不是再次调用。
+
+</details>
+
+### 10.2 本次最小样本的前后变化
+
+| 阶段 | 请求或响应中出现的内容 |
+|------|------------------------|
+| Turn 1 请求 | `role:"system"` 的 Skill 名称与描述列表；user 明确要求加载 `code-review` |
+| Turn 1 响应 | `tool_use`：`Skill({"skill":"code-review"})` |
+| Turn 2 请求 | 新的 user text 中出现完整 `code-review` 指令 |
+| Turn 2 之后 | 模型按照该指令进入评审流程 |
+
+为了让证据只验证加载机制，测试请求明确要求不要修改文件；截图只展示 Skill 调用和正文加载，没有展示本机的全局指令或私有 Skill 列表。
+
+### 10.3 哪些是确定事实
+
+| 结论 | 依据 |
+|------|------|
+| Skills 遵循 Agent Skills 格式，并有 Claude Code 扩展字段 | 官方文档 |
+| Commands 仍兼容，但新能力推荐使用 Skills 目录 | 官方文档 |
+| Skill 列表有动态总预算，不应写死会话数量和总字符 | 官方文档与当前设置定义 |
+| 2.1.246 把列表放在独立 `role:"system"` 消息中 | 当前请求 |
+| 明确按名称请求时，模型会输出 `Skill` tool call | 当前响应 |
+| 本样本的完整正文在下一请求中以 user text 出现 | 当前请求 |
+| Skill 可以 `inline`、`fork` 或在后台子代理运行 | 官方文档与当前工具定义 |
+| 完全不提示 Skill 名称时的自主命中率 | 本样本未测量，不给比例 |
+| 压缩后每个 Skill 的固定重注入 Token 上限 | 当前未确认，不写固定数字 |
+
+---
+
+## 参考资料
+
+- [Claude Code：Extend Claude with skills](https://code.claude.com/docs/en/skills)
+- [Agent Skills 开放规范](https://agentskills.io/specification)
+- [Claude Code：Plugins](https://code.claude.com/docs/en/plugins)
+- 本文协议截图：Claude Code 2.1.246，`POST /v1/messages?beta=true`
 
 ---
 

@@ -32,7 +32,7 @@
 | [一](Claude-Code-Context-1) | 请求结构全解 | system prompt、messages、tools 数组、system-reminder 注入 |
 | [二](Claude-Code-Context-2) | Agent Loop 与运行时机制 | stop_reason 驱动循环、三个缓存断点、adaptive thinking、单模型 + 旁路子请求、`role:"system"` 通告 |
 | [三](Claude-Code-Context-3) | 上下文压缩 | Compaction 触发（~80% 窗口）、count_tokens、Summary 格式 |
-| [四](Claude-Code-Context-4) | Skills 技能系统 | SKILL.md 格式、每轮注入 Skill 列表、触发路径 |
+| [四](Claude-Code-Context-4) | Skills 与 Commands | 能力包结构、渐进加载、调用路径与分发边界 |
 | [五](Claude-Code-Context-5) | Memory 记忆系统 | MEMORY.md 索引注入、Write 落盘、跨会话持久化 |
 | [六](Claude-Code-Context-6) | Task 任务与后台通知 | TaskCreate/Update、task-notification XML、后台 Bash |
 | [七](Claude-Code-Context-7) | Plan Mode 与用户确认 | EnterPlanMode → Agent 调研 → Write 计划 → ExitPlanMode |

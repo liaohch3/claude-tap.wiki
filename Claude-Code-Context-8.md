@@ -7,7 +7,7 @@
 > - [（一）请求结构全解](Claude-Code-Context-1)
 > - [（二）Agent Loop 与运行时机制](Claude-Code-Context-2)
 > - [（三）上下文压缩](Claude-Code-Context-3)
-> - [（四）Skills 技能系统](Claude-Code-Context-4)
+> - [（四）Skills 与 Commands](Claude-Code-Context-4)
 > - [（五）Memory 记忆系统](Claude-Code-Context-5)
 > - [（六）Task 任务与后台通知](Claude-Code-Context-6)
 > - [（七）Plan Mode 与用户确认](Claude-Code-Context-7)

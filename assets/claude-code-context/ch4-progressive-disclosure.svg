@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="title desc">
+  <title id="title">Claude Code Skill 渐进加载流程</title>
+  <desc id="desc">从多种来源发现 Skill，只把名称和描述放入索引，经过用户或模型选择后加载正文和资源，最后在主上下文或子代理中执行。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#64748b"/>
+    </marker>
+    <style>
+      .title { font: 700 24px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #0f172a; }
+      .label { font: 700 17px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #0f172a; }
+      .body { font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #334155; }
+      .small { font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #475569; }
+      .step { font: 700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #2563eb; letter-spacing: .08em; }
+      .box { stroke: #cbd5e1; stroke-width: 1.5; rx: 14; }
+      .arrow { stroke: #64748b; stroke-width: 2; fill: none; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect width="1200" height="420" fill="#f8fafc" rx="20"/>
+  <text x="48" y="48" class="title">Skill 不是一次性塞入的 Prompt，而是一条渐进加载链</text>
+
+  <rect x="48" y="86" width="210" height="230" class="box" fill="#ffffff"/>
+  <text x="70" y="116" class="step">01 发现</text>
+  <text x="70" y="150" class="label">能力来源</text>
+  <text x="70" y="181" class="body">个人与项目目录</text>
+  <text x="70" y="207" class="body">嵌套目录</text>
+  <text x="70" y="233" class="body">Plugin</text>
+  <text x="70" y="259" class="body">企业与同步来源</text>
+  <text x="70" y="291" class="small">读取 SKILL.md 元数据</text>
+
+  <path d="M258 201 H314" class="arrow"/>
+
+  <rect x="316" y="86" width="210" height="230" class="box" fill="#eff6ff" stroke="#93c5fd"/>
+  <text x="338" y="116" class="step">02 列表</text>
+  <text x="338" y="150" class="label">轻量索引</text>
+  <text x="338" y="184" class="body">name</text>
+  <text x="338" y="210" class="body">description</text>
+  <text x="338" y="236" class="body">作用域 / 命名空间</text>
+  <text x="338" y="274" class="small">模型先看到“有什么”</text>
+  <text x="338" y="297" class="small">不加载全部正文</text>
+
+  <path d="M526 201 H582" class="arrow"/>
+
+  <rect x="584" y="86" width="210" height="230" class="box" fill="#fff7ed" stroke="#fdba74"/>
+  <text x="606" y="116" class="step">03 选择</text>
+  <text x="606" y="150" class="label">两种入口</text>
+  <text x="606" y="188" class="body">用户输入 /name</text>
+  <text x="606" y="218" class="body">模型匹配 description</text>
+  <text x="606" y="258" class="small">需要时调用 Skill</text>
+  <text x="606" y="281" class="small">避免重复加载</text>
+
+  <path d="M794 201 H850" class="arrow"/>
+
+  <rect x="852" y="86" width="300" height="230" class="box" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="874" y="116" class="step">04 加载与执行</text>
+  <text x="874" y="150" class="label">完整能力包</text>
+  <text x="874" y="184" class="body">SKILL.md 正文</text>
+  <text x="874" y="210" class="body">scripts / references / assets</text>
+  <text x="874" y="236" class="body">工具、模型、Hook 等约束</text>
+  <line x1="874" y1="258" x2="1128" y2="258" stroke="#bbf7d0"/>
+  <text x="874" y="286" class="small">inline：进入主对话</text>
+  <text x="1010" y="286" class="small">fork：交给子代理</text>
+
+  <rect x="316" y="346" width="568" height="42" rx="21" fill="#e2e8f0"/>
+  <text x="600" y="372" text-anchor="middle" class="body">上下文成本随“被选中的能力”增长，而不是随全部已安装能力等比例增长</text>
+</svg>
