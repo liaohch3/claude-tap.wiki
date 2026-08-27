@@ -129,7 +129,28 @@ scripts / references / assets
 
 字段名使用连字符，例如 `user-invocable`，不是旧式的 `user_invocable`。
 
-### 2.3 动态内容
+### 2.3 开放标准与 Claude Code 扩展不是一回事
+
+`SKILL.md` 的目录结构与基础 Frontmatter 来自 [Agent Skills 开放规范](https://agentskills.io/specification)。截至本文版本，规范定义的字段只有：
+
+```text
+name / description / license / compatibility / metadata / allowed-tools
+```
+
+其中 `allowed-tools` 在开放规范中仍标记为 experimental。Claude Code 在此基础上增加了调用控制、模型选择、动态注入和子代理执行等字段：
+
+| 字段层级 | 代表字段 | 可移植性 |
+|----------|----------|----------|
+| Agent Skills 开放规范 | `name`、`description`、`license`、`compatibility`、`metadata`、`allowed-tools` | 支持该规范的 Agent 可以识别基础结构，具体执行能力仍取决于客户端 |
+| Claude Code 扩展 | `context`、`agent`、`background`、`model`、`effort`、`hooks`、`paths`、`argument-hint` 等 | 只应视为 Claude Code 客户端能力，不能假设其他 Agent 会执行 |
+
+`context: fork` 尤其容易被误解。它不是 Claude 模型理解的一条通用协议，而是 **Claude Code 客户端解析 Frontmatter 后启动子代理**的运行时行为。官方 Changelog 显示，该字段和 `agent` 字段在 Claude Code 2.1.0 加入；2.1.218 又把 fork Skill 改为默认后台运行，并增加 `background: false` 作为等待结果的选择。
+
+因此，把带有 `context: fork` 的 Skill 原样放进 Codex、Cursor、Gemini CLI 或其他支持 Agent Skills 的客户端，只能期待基础 Skill 内容有机会被发现，不能期待它自动启动子代理。对方可能忽略未知字段、以内联方式执行，或在严格校验时拒绝加载。甚至 claude.ai Skill 上传和 Skills API 也只接受开放规范字段，不接受这组 Claude Code 本地扩展。
+
+需要跨 Agent 分发时，更稳妥的做法是让公共 `SKILL.md` 只依赖开放字段，把子代理调度写成各客户端自己的适配层；如果能力本来就只为 Claude Code 设计，则用 `compatibility` 明确最低版本和运行环境。
+
+### 2.4 动态内容
 
 Skill 可以接收参数、引用文件，也可以在模型看到正文前执行受支持的内联 Shell 表达式，把结果填入 Prompt。它适合注入短小、确定、与当前工作区有关的信息，例如当前分支或变更文件列表。
 
@@ -308,6 +329,8 @@ Skill tool_use
 ```
 
 因此，`context: fork` 不是“Skill 先在主对话加载，模型再开子代理”。分流发生在正文进入模型上下文之前；主模型不需要先读到完整正文再作一次 Agent 调度判断。
+
+这里的“客户端”特指 Claude Code。`context: fork` 是 Claude Code 对 Agent Skills 开放规范的扩展，不是其他 Agent 必须实现的通用字段；跨客户端边界见 §2.3。
 
 在确定正文落点之前，客户端还可能完成：
 

@@ -3,9 +3,9 @@
 > 本文拆解 Claude Code 每次调用 Anthropic Messages API 时，请求里每个字段装了什么、响应怎么读。
 > 本章以一条真实的 Claude Code CLI 会话为样本：`cc_entrypoint=cli`，模型 ID 为 `claude-opus-5`，客户端版本为 `2.1.233`。为了让结论可复用，工具清单只写 **Claude Code 内置工具**；本机私有 MCP、私有 Skill 与个人 `CLAUDE.md` 正文不进入本文。
 >
-> **关于数字的口径**：本文给出的体积（system block 字符数、每个工具 description 的字节数）都不是「某一次观测」，而是**在该会话的每一次主循环请求上逐条比对后确认一致**的值——它们由 CLI 版本决定，不随会话变长而变化。凡是**随任务内容变化**的量（messages 体积、MCP 工具个数、被调用了哪些工具），文中都会明确标注。因此正文不以总轮次为论据，只在需要举例时指向具体某一轮。
+> **关于数字的口径**：本文给出的体积（system block 字符数、每个工具 description 的字节数）都不是「某一次观测」，而是**在该会话的每一次主循环请求上逐条比对后确认一致**的值。它们在本样本内不随会话变长而变化，但不能仅凭这一条会话断言它们只由 CLI 版本决定；模型、配置与灰度能力也可能影响请求。凡是**随任务内容变化**的量（messages 体积、MCP 工具个数、被调用了哪些工具），文中都会明确标注。因此正文不以总轮次为论据，只在需要举例时指向具体某一轮。
 >
-> **一处已知的数据限制**：样本经由第三方网关转发，响应里的 `usage` 被网关改写过，token 与成本数字不可直接采信；**请求侧的字段与内容仍可用于分析**。详见 [（二）§2.4](Claude-Code-Context-2) 与本文 §5.3。
+> **一处已知的数据限制**：样本经由第三方网关转发，响应里的 `usage` 被网关改写过，token 与成本数字不可直接采信；**请求侧的字段与内容仍可用于分析**。详见 [（二）§2.3](Claude-Code-Context-2) 与本文 §5.3。
 >
 > **系列目录**（[索引页](Claude-Code-Context-Index)）：
 > - **（一）请求结构全解** ← 本文
@@ -50,7 +50,7 @@ flowchart LR
 
 ## 1. 请求概览
 
-主循环请求的骨架——这些字段在每一次主循环请求中都完整出现。字段集合和控制参数稳定；`messages` 随会话增长，`system[0]` 的版本尾号在会话中发生过一次切换：
+主循环请求的骨架——这些字段在本样本的每一次主循环请求中都完整出现。字段集合和控制参数在该会话内稳定；`messages` 随会话增长，`system[0]` 的版本尾号在会话中发生过一次切换：
 
 ```
 POST /v1/messages?beta=true
@@ -75,10 +75,10 @@ POST /v1/messages?beta=true
 
 | 类别 | 字段 | 变化频率 | 说明 |
 |------|------|----------|------|
-| **准静态上下文** | `system` | 结构和长度稳定 | 身份 + 行为规则 + 会话开始时的环境快照；Block 0 的版本尾号有两个取值 |
-| **静态上下文** | `tools` | 会话内不变 | 内置工具定义；若配置了 MCP，再追加 `mcp__<server>__<tool>` |
+| **准静态上下文** | `system` | 本样本内结构和长度稳定 | 身份 + 行为规则 + 会话开始时的环境快照；Block 0 的版本尾号有两个取值 |
+| **静态上下文** | `tools` | 本样本会话内不变 | 内置工具定义；若配置了 MCP，再追加 `mcp__<server>__<tool>` |
 | **动态上下文** | `messages` | 每轮追加 | 对话历史（文字、图片、tool_use、tool_result，以及客户端注入的 reminder / system turn） |
-| **控制参数** | `max_tokens` / `stream` / `thinking` / `output_config` / `context_management` | 固定 | 生成、推理与历史裁剪配置 |
+| **控制参数** | `max_tokens` / `stream` / `thinking` / `output_config` / `context_management` | 本样本会话内固定 | 生成、推理与历史裁剪配置 |
 | **标识** | `metadata.user_id` | 会话内固定 | 内嵌 JSON 串，含 `device_id` 与 `session_id`；`account_uuid` 为空串 |
 
 `metadata.user_id` 里的 `session_id` 和 Claude Code 本地 transcript 的文件名是同一个 UUID——这是把 HTTP 抓包和本地会话记录对上号的锚点。

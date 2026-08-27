@@ -83,6 +83,8 @@ background: false
 ---
 ```
 
+这里描述的是 **Claude Code 客户端扩展**，不是 Agent Skills 开放规范的通用字段。把同一份 Skill 复制到其他 Agent，并不能保证对方识别 `context: fork` 或采用相同的子代理语义；字段边界与版本演进见[第四章 §2.3](Claude-Code-Context-4#23-开放标准与-claude-code-扩展不是一回事)。
+
 **本文 Trace 状态**：未实测。第四章的 2.1.246 最小样本只验证了 inline Skill；历史 Agent 样本也没有证据表明其来源是 `context: fork`。
 
 ### 1.3 inline Skill 或模型随后主动委派
