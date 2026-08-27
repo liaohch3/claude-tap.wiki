@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="610" viewBox="0 0 1440 610" role="img" aria-labelledby="title desc">
+  <title id="title">Claude Code 2.1.247 中 Memory 索引的请求位置</title>
+  <desc id="desc">同一个请求中，第一条 user 消息的 system-reminder 包含 CLAUDE.md、MEMORY.md 索引和日期，独立的 system 消息包含 Agent 类型列表，说明两种载体当前并存。</desc>
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="7" stdDeviation="10" flood-color="#0f172a" flood-opacity="0.10"/></filter>
+    <style>
+      .title { font: 700 31px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #0f172a; }
+      .subtitle { font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #64748b; }
+      .badge { font: 700 14px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #2563eb; }
+      .label { font: 700 21px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #0f172a; }
+      .body { font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #334155; }
+      .mono { font: 15px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #475569; }
+      .small { font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #64748b; }
+      .box { stroke-width: 1.6; rx: 18; filter: url(#shadow); }
+    </style>
+  </defs>
+  <rect width="1440" height="610" rx="22" fill="#f8fafc"/>
+  <text x="65" y="58" class="title">2.1.247：system-reminder 没有消失，system role 也已经加入</text>
+  <text x="65" y="91" class="subtitle">受控请求中的 messages 共两条；两种运行时载体出现在同一个请求里</text>
+
+  <rect x="65" y="135" width="825" height="385" class="box" fill="#eff6ff" stroke="#93c5fd"/>
+  <text x="95" y="174" class="badge">messages[0] · role: "user"</text>
+  <text x="95" y="211" class="label">content[0] · &lt;system-reminder&gt;</text>
+
+  <rect x="100" y="240" width="230" height="125" rx="13" fill="#fff" stroke="#cbd5e1"/>
+  <text x="124" y="273" class="mono"># claudeMd</text>
+  <text x="124" y="303" class="body">用户与项目指令</text>
+  <text x="124" y="334" class="small">启动上下文</text>
+
+  <rect x="365" y="240" width="270" height="125" rx="13" fill="#f5f3ff" stroke="#c4b5fd"/>
+  <text x="389" y="273" class="mono">Contents of MEMORY.md</text>
+  <text x="389" y="303" class="body"># Memory Index</text>
+  <text x="389" y="334" class="small">一行摘要 → 记忆正文文件</text>
+
+  <rect x="670" y="240" width="180" height="125" rx="13" fill="#ecfdf5" stroke="#86efac"/>
+  <text x="694" y="273" class="mono"># currentDate</text>
+  <text x="694" y="303" class="body">2026-08-27</text>
+  <text x="694" y="334" class="small">日期上下文</text>
+
+  <line x1="100" y1="397" x2="850" y2="397" stroke="#bfdbfe"/>
+  <text x="100" y="435" class="label">content[1] · 用户真正输入的内容</text>
+  <text x="100" y="467" class="mono">只回复 OK，不要调用任何工具。</text>
+  <text x="100" y="498" class="small">从协议角色看，reminder 与用户输入同属第一条 user message</text>
+
+  <rect x="940" y="135" width="435" height="230" class="box" fill="#fff7ed" stroke="#fdba74"/>
+  <text x="970" y="174" class="badge">messages[1] · role: "system"</text>
+  <text x="970" y="215" class="label">Available agent types</text>
+  <text x="970" y="253" class="body">Agent 类型与能力说明</text>
+  <text x="970" y="286" class="body">作为独立的中途系统消息</text>
+  <text x="970" y="329" class="small">同一版本也用这种载体发布 Skill 列表等动态通告</text>
+
+  <rect x="940" y="405" width="435" height="115" rx="18" fill="#e2e8f0"/>
+  <text x="970" y="445" class="label">当前结论</text>
+  <text x="970" y="477" class="body">两套载体并存，不是新机制完全替换旧机制</text>
+  <text x="970" y="504" class="small">具体内容由客户端按用途选择消息位置</text>
+
+  <rect x="350" y="558" width="740" height="36" rx="18" fill="#dbeafe"/>
+  <text x="720" y="582" text-anchor="middle" class="body">Memory 索引仍在启动 reminder；动态列表已经可以使用独立 system role</text>
+</svg>
