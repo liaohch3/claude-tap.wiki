@@ -12,11 +12,11 @@
 > - [（二）Agent Loop 与运行时机制](Claude-Code-Context-2)
 > - [（三）上下文压缩（Context Compaction）](Claude-Code-Context-3)
 > - [（四）Skills 技能系统](Claude-Code-Context-4)
-> - [（五）Memory 记忆系统](Claude-Code-Context-5)
-> - [（六）Task 任务与后台通知](Claude-Code-Context-6)
-> - [（七）Plan Mode 与用户确认](Claude-Code-Context-7)
-> - [（八）MCP 集成](Claude-Code-Context-8)
-> - [（九）Agent 子代理](Claude-Code-Context-9)
+> - [（五）Agent 子代理](Claude-Code-Context-5)
+> - [（六）Memory 记忆系统](Claude-Code-Context-6)
+> - [（七）Task 任务与后台通知](Claude-Code-Context-7)
+> - [（八）Plan Mode 与用户确认](Claude-Code-Context-8)
+> - [（九）MCP 集成](Claude-Code-Context-9)
 
 ---
 
@@ -173,7 +173,7 @@ IMPORTANT: Assist with authorized security testing, defensive security, CTF chal
 | （前言） | 542 | 角色定位 + 安全边界 |
 | `# Harness` | 1,647 | 终端里怎么展示 Markdown、权限被拒时不要原样重试、独立工具调用可并行、代码引用写成 `file_path:line_number` |
 | `# Session-specific guidance` | 424 | 需要用户自己跑交互命令时建议 `! <command>`；用户输入 `/<skill-name>` 时走 `Skill` 工具 |
-| `# Memory` | 2,086 | 按「一条事实一个文件」写入项目 memory 目录，并在 `MEMORY.md` 里留一行索引（详见 [（五）](Claude-Code-Context-5)） |
+| `# Memory` | 2,086 | 按「一条事实一个文件」写入项目 memory 目录，并在 `MEMORY.md` 里留一行索引（详见 [（六）](Claude-Code-Context-6)） |
 | `# Environment` | 951 | 工作目录、是否 git 仓库、平台、shell、当前模型 ID、知识截止日期 |
 | `# Context management` | 282 | 对话变长时会摘要，不必提前收尾（详见 [（三）](Claude-Code-Context-3)） |
 | `# Delivering work` | 2,019 | 按用户请求的范围交付，不要悄悄缩小或扩大；不确定时先做不依赖答案的部分 |
@@ -245,7 +245,7 @@ For actions that are hard to reverse or outward-facing, confirm first unless dur
 
 记忆按「一条事实一个文件」落盘到项目 memory 目录，带 frontmatter（`name` / `description` / `metadata.type`），写完在 `MEMORY.md` 加一行指针。`MEMORY.md` 是每轮都进上下文的索引，所以只放指针，绝不放正文。`type` 分四类：`user`（用户是谁）、`feedback`（用户对「你该怎么工作」的指导，要带原因）、`project`（进行中的工作与约束）、`reference`（外部资源指针）。写之前先查重，记错了要删。
 
-两条设计值得单独看：`project` 类明确要求「无法从代码和 git 历史推出」，这是在防止记忆退化成一份会过时的代码摘要；召回的记忆被降级为「**背景上下文，不是用户指令**」，这是**注入防护**——从磁盘读回的文本不获得用户指令的权限。完整往返见 [（五）](Claude-Code-Context-5)。
+两条设计值得单独看：`project` 类明确要求「无法从代码和 git 历史推出」，这是在防止记忆退化成一份会过时的代码摘要；召回的记忆被降级为「**背景上下文，不是用户指令**」，这是**注入防护**——从磁盘读回的文本不获得用户指令的权限。完整往返见 [（六）](Claude-Code-Context-6)。
 
 <details>
 <summary><b>原文与译文</b>（2,086 chars，路径已改为占位符）</summary>
@@ -451,9 +451,9 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
 |------|----------|------|
 | 可用 Skill 列表 | 当前版本的对话中途 `system` 消息；旧版为首条 user 消息中的 `<system-reminder>` | [（四）](Claude-Code-Context-4) |
 | `CLAUDE.md` 全文 | 同一条 reminder 里的 `# claudeMd` | 本文 §4.4 |
-| 可用 Agent 类型 | 当前版本的对话中途 `system` 消息 | [（九）](Claude-Code-Context-9) |
+| 可用 Agent 类型 | 当前版本的对话中途 `system` 消息 | [（五）](Claude-Code-Context-5) |
 | 日期变更 | 当前版本的对话中途 `system` 消息；旧版为 user `<system-reminder>` | 本文 §4.4 |
-| 后台任务完成 | `<task-notification>` | [（六）](Claude-Code-Context-6) |
+| 后台任务完成 | `<task-notification>` | [（七）](Claude-Code-Context-7) |
 
 ---
 
@@ -463,7 +463,7 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
 
 **关键设计**：不少行为规则不在 system 里，而在工具 description 里。Git 工作流就是例子。
 
-内置工具 **29 个**，名字与顺序在本例每一次主循环请求上完全一致。若本机配置了 MCP，`tools` 数组会在这 29 个之后再追加 `mcp__<server>__<tool>`；**MCP 工具的个数完全取决于本机配置，不是产品特征**。本文不列举任何具体 MCP server。命名与往返见 [（八）](Claude-Code-Context-8)。
+内置工具 **29 个**，名字与顺序在本例每一次主循环请求上完全一致。若本机配置了 MCP，`tools` 数组会在这 29 个之后再追加 `mcp__<server>__<tool>`；**MCP 工具的个数完全取决于本机配置，不是产品特征**。本文不列举任何具体 MCP server。命名与往返见 [（九）](Claude-Code-Context-9)。
 
 下表的 description 字节数是**逐请求比对确认一致**的精确值，不是估算：
 
@@ -477,7 +477,7 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
 | `DesignSync` | 3,724 | `method` | 与 claude.ai/design 的 design-system 项目同步 |
 | `Edit` | 360 | `file_path`, `old_string`, `new_string` | 精确替换；必须先 Read |
 | `EndConversation` | 4,500 | 无 | 仅用于持续辱骂或用户明确要求演示 |
-| `EnterPlanMode` / `ExitPlanMode` | 4,011 / 1,849 | 无 | 进入 / 退出 Plan Mode，见 [（七）](Claude-Code-Context-7) |
+| `EnterPlanMode` / `ExitPlanMode` | 4,011 / 1,849 | 无 | 进入 / 退出 Plan Mode，见 [（八）](Claude-Code-Context-8) |
 | `EnterWorktree` / `ExitWorktree` | 3,220 / 1,923 | exit 时要 `action` | 会话切到隔离 git worktree |
 | `ListAgents` | 749 | 无 | 列出可 `SendMessage` 的对象 |
 | `Monitor` | 6,132 | `description`, `timeout_ms`, `persistent` | 持续监听 stdout 或 WebSocket |
@@ -782,7 +782,7 @@ Pick by how many notifications you need:
 - 子代理在后台跑，完成时用通知回来；不要编造还没返回的结果
 - 继续已有子代理用 `SendMessage`，不要再 `Agent` 一次（fork 除外）
 
-公开可见的常见类型包括 `general-purpose`、`Explore`、`Plan`、`claude-code-guide`。完整子循环见 [（九）](Claude-Code-Context-9)。
+公开可见的常见类型包括 `general-purpose`、`Explore`、`Plan`、`claude-code-guide`。完整子循环见 [（五）](Claude-Code-Context-5)。
 
 派活的判据写得很具体：**要跨多个文件才能回答的问题就派出去，留下结论而不是文件内容**；已经知道文件、符号、取值的单点查询自己直接搜。派了之后不要自己再搜一遍。
 
@@ -1006,7 +1006,7 @@ If the conversation suggests potential self-harm or imminent harm to others by t
 
 </details>
 
-Plan Mode 的完整报文见 [（七）](Claude-Code-Context-7)。
+Plan Mode 的完整报文见 [（八）](Claude-Code-Context-8)。
 
 ### 3.5 网络与 Skill
 

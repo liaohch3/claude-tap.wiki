@@ -7,17 +7,17 @@
 > - [（二）Agent Loop 与运行时机制](Claude-Code-Context-2)
 > - [（三）上下文压缩](Claude-Code-Context-3)
 > - **（四）Skills 技能系统** ← 本文
-> - [（五）Memory 记忆系统](Claude-Code-Context-5)
-> - [（六）Task 任务与后台通知](Claude-Code-Context-6)
-> - [（七）Plan Mode 与用户确认](Claude-Code-Context-7)
-> - [（八）MCP 集成](Claude-Code-Context-8)
-> - [（九）Agent 子代理](Claude-Code-Context-9)
+> - [（五）Agent 子代理](Claude-Code-Context-5)
+> - [（六）Memory 记忆系统](Claude-Code-Context-6)
+> - [（七）Task 任务与后台通知](Claude-Code-Context-7)
+> - [（八）Plan Mode 与用户确认](Claude-Code-Context-8)
+> - [（九）MCP 集成](Claude-Code-Context-9)
 
 ---
 
 ## 一句话总结
 
-Skill 是一个可被用户或模型选择的**能力包**：Claude Code 先让模型看到名称和描述，只有命中任务后才加载完整指令与配套资源，并可选择在主对话、子代理或后台任务中执行。
+Skill 是一个可被用户或模型选择的**能力包**：Claude Code 先让模型看到名称和描述，命中任务后再读取完整指令与配套资源；运行时根据 Skill 配置，决定把这些内容放进主对话还是独立子代理。
 
 因此，它的核心不是“Markdown 斜杠命令”，而是三件事：
 
@@ -269,7 +269,7 @@ Claude Code 不会把所有已安装 Skill 的全文永久放进 System Prompt�
 
 ## 6. 加载：Skill 调用之后发生什么
 
-### 6.1 当前请求中观测到的形态
+### 6.1 Trace 实测：正文进入主对话
 
 模型返回 `Skill` tool call 后，客户端查找对应的 Skill，解析 Frontmatter，并把正文带入下一次模型请求。
 
@@ -293,9 +293,23 @@ Claude Code 不会把所有已安装 Skill 的全文永久放进 System Prompt�
 
 从模型的角度，关键语义没有变化：第一轮只知道能力名称，选中后才在下一轮获得完整做法。但做协议解析时，不能把“必然存在 `tool_result`”写成规则。
 
-### 6.2 加载时还会处理什么
+### 6.2 官方机制：客户端先决定正文放在哪里
 
-正文进入模型之前，客户端还可能完成：
+`Skill` tool call 只提交名称和参数。客户端找到对应目录并解析 Frontmatter 后，才决定正文进入哪个执行上下文：
+
+```text
+Skill tool_use
+    ↓
+客户端解析 Frontmatter
+    ├── context: inline ──> 正文进入主对话
+    └── context: fork   ──> 正文进入独立子代理
+                              ├── 前台等待结果
+                              └── 后台完成后通知
+```
+
+因此，`context: fork` 不是“Skill 先在主对话加载，模型再开子代理”。分流发生在正文进入模型上下文之前；主模型不需要先读到完整正文再作一次 Agent 调度判断。
+
+在确定正文落点之前，客户端还可能完成：
 
 1. 参数替换；
 2. 受支持的内联 Shell 求值；
@@ -305,17 +319,28 @@ Claude Code 不会把所有已安装 Skill 的全文永久放进 System Prompt�
 
 Supporting files 不等于自动全文注入。模型通常先获得 `SKILL.md`，再按入口中的指引使用 `Read` 等工具加载确实需要的资料。
 
-### 6.3 三种执行结果
+### 6.3 三条配置路径，证据强度不同
 
-| 方式 | 上下文位置 | 结果如何返回 |
-|------|------------|--------------|
-| `context: inline` | 当前主对话 | 模型继续按 Skill 指令调用工具和回复 |
-| `context: fork`，前台等待 | 独立子代理 | 子代理完成后把结果返回主对话 |
-| `context: fork` + background | 独立后台子代理 | 先返回代理名称，结果稍后作为 Task notification 到达 |
+| 配置路径 | 正文落点与返回方式 | 证据状态 |
+|----------|--------------------|----------|
+| `context: inline` | 正文进入当前主对话，模型继续执行 | **2.1.246 Trace 已实测** |
+| `context: fork`，前台 | 正文进入独立子代理，完成后返回结果 | **官方文档与当前工具定义明确支持；本文样本未实测** |
+| `context: fork` + background | 正文进入后台子代理，首先返回代理名称，结果稍后通过任务通知到达 | **官方文档与当前工具定义明确支持；本文样本未实测** |
 
-因此，“Skill = 把一段 Prompt 塞入主对话”只覆盖了第一种情况。当前 `Skill` 工具说明已经明确提示：有些 Skill 会在子代理运行，后台 Skill 不应被主模型重复调用或原地等待。
+这三条是产品提供的配置路径，不代表本文聊天记录已经逐一跑通。当前 Trace 只直接证明了 inline；另外两条应被写成已经确认的产品契约，而不是伪装成实测结果。
 
-### 6.4 与上下文压缩的关系
+### 6.4 不要把 Skill fork 与模型调用 Agent 混为一谈
+
+还有两种看起来相似、实际属于另一层的情况：
+
+1. inline Skill 的正文要求模型调用 `Agent`；
+2. Skill 没有要求，但模型自行判断任务适合委派，主动调用 `Agent`。
+
+这两种情况下，Skill 正文都已经进入主对话，随后才出现一次普通的 `Agent` tool call。它们属于模型调度，不是 Skill 的 `context: fork` 执行方式。系列历史 Trace 中存在 Agent 子代理样本，但没有证据表明那些 Agent 是由 fork Skill 启动的。
+
+子代理的触发来源、上下文边界与返回路径，见[第五章](Claude-Code-Context-5)。
+
+### 6.5 与上下文压缩的关系
 
 完整 Skill 正文一旦进入主对话，就会成为上下文的一部分，和其他历史消息一样参与窗口占用与后续压缩。`fork` 则把大部分工作上下文隔离在子代理中。
 
@@ -430,8 +455,9 @@ Skill 是用户或项目为特定任务准备的一组打包指令，例如部�
 | 2.1.148.944 通过 user `<system-reminder>` 携带 Skill 索引 | 历史请求 |
 | 2.1.246 把列表放在独立 `role:"system"` 消息中 | 当前请求 |
 | 明确按名称请求时，模型会输出 `Skill` tool call | 当前响应 |
-| 本样本的完整正文在下一请求中以 user text 出现 | 当前请求 |
-| Skill 可以 `inline`、`fork` 或在后台子代理运行 | 官方文档与当前工具定义 |
+| 本样本的 `code-review` 正文以 user text 进入主对话 | 当前请求 |
+| Skill 支持 `inline`、前台 `fork` 与后台 `fork` | 官方文档与当前工具定义；本文仅实测 inline |
+| 模型后续调用 `Agent` 与 Skill 自身 `context: fork` 是两层机制 | 当前工具定义与请求结构 |
 | 完全不提示 Skill 名称时的自主命中率 | 本样本未测量，不给比例 |
 | 压缩后每个 Skill 的固定重注入 Token 上限 | 当前未确认，不写固定数字 |
 
@@ -449,5 +475,5 @@ Skill 是用户或项目为特定任务准备的一组打包指令，例如部�
 ## 上一篇 / 下一篇 / 系列索引
 
 - [（三）上下文压缩](Claude-Code-Context-3)
-- [（五）Memory 记忆系统](Claude-Code-Context-5)
+- [（五）Agent 子代理](Claude-Code-Context-5)
 - [系列索引](Claude-Code-Context-Index)

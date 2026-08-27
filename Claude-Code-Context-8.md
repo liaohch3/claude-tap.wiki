@@ -1,246 +1,221 @@
-# Claude Code 工作机制（八）：MCP 集成
+# Claude Code 工作机制（八）：Plan Mode 与用户确认
 
-> 本文拆解 MCP（Model Context Protocol）在 Claude Code API trace 里的**完整形态**：工具注册、tool_use 往返、tool_result 结构，以及与内置工具的对比。
-> 日志来源：在 [WyckoffAgent](https://github.com/YoungCan-Wang/WyckoffTradingAgent) 仓库连接 wyckoff MCP 的实战会话 `session-ccaae2f6`（27 次，持仓诊断）；编写 MCP Server 的开发会话 `trace_172109.jsonl`（568 次）。
+> 本文拆解 **EnterPlanMode / ExitPlanMode** 计划模式，以及 **AskUserQuestion** 结构化问答在 trace 里的完整往返。
+> 日志来源：使用 Claude Code 开发 [WyckoffAgent](https://github.com/YoungCan-Wang/WyckoffTradingAgent) 时的会话——`session-2a7e379a`（活跃会话，含 Enter+Exit 完整闭环）、`trace_200510.jsonl`（108 次，含 Enter + AskUserQuestion + 计划文件写入）。
 >
 > **系列目录**：
 > - [（一）请求结构全解](Claude-Code-Context-1)
 > - [（二）Agent Loop 与运行时机制](Claude-Code-Context-2)
 > - [（三）上下文压缩](Claude-Code-Context-3)
 > - [（四）Skills 技能系统](Claude-Code-Context-4)
-> - [（五）Memory 记忆系统](Claude-Code-Context-5)
-> - [（六）Task 任务与后台通知](Claude-Code-Context-6)
-> - [（七）Plan Mode 与用户确认](Claude-Code-Context-7)
-> - **（八）MCP 集成** ← 本文
-> - [（九）Agent 子代理](Claude-Code-Context-9)
+> - [（五）Agent 子代理](Claude-Code-Context-5)
+> - [（六）Memory 记忆系统](Claude-Code-Context-6)
+> - [（七）Task 任务与后台通知](Claude-Code-Context-7)
+> - **（八）Plan Mode 与用户确认** ← 本文
+> - [（九）MCP 集成](Claude-Code-Context-9)
 
 ---
 
 ## 一句话总结
 
-MCP 连接后，`tools` 数组从 **26 → 43**（+17），新增工具以 **`mcp__<server>__<tool>`** 命名；调用/结果走标准 tool_use/tool_result，与内置工具 **无差别**。
+Plan Mode = 先 **EnterPlanMode**，在 `~/.claude/plans/*.md` 写计划，可选 **AskUserQuestion** 收集选项，再 **ExitPlanMode** 回到正常编码；计划阶段可以调用 **Agent 子代理**协助调研。历史样本中的子代理使用 Sonnet，但这不是当前固定规则，完整机制见[第五章](Claude-Code-Context-5)。
 
 ---
 
-## 1. 连接前后的 tools 数组
+## 1. EnterPlanMode / ExitPlanMode
 
-| 状态 | tools 数量 | 来源 |
-|------|-----------|------|
-| 未连接 MCP | **26**（内置） | session-ffcb08f5 |
-| 连接 wyckoff MCP | **43**（26 内置 + 17 MCP） | session-ccaae2f6 |
+### 1.1 进入（`session-2a7e379a` Turn 11）
 
-连接成功后，Turn 2 起每轮请求的 `tools` 数组包含：
-
-- 26 个内置工具（Agent, Bash, Read, Edit…）
-- 2 个 MCP 通用工具：`ListMcpResourcesTool`、`ReadMcpResourceTool`
-- 15 个 `mcp__wyckoff__*` 业务工具
-
-![claude-tap 中可见 MCP 工具列表](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-mcp-tools-panel.png)
-
----
-
-## 2. MCP 工具定义的 wire 格式
-
-以 `mcp__wyckoff__intraday_analysis` 为例（Turn 2 tools 数组原文）：
+![EnterPlanMode — Turn 11 工具定义与后续 Agent 子循环](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-enter-plan-mode.png)
 
 ```json
 {
-  "name": "mcp__wyckoff__intraday_analysis",
-  "description": "单股盘中多周期分析。纯引擎计算,返回分钟线结构化特征。\n\n    **调用时机**:用户问\"盘中表现如何\"、\"现在能买吗\"、\"今天走势怎样\"时调用。\n    返回 VWAP 位置、5m/15m 趋势方向、动量、量能分布、综合强度分等。\n    **结果处理**:strength_score 是核心(0-100),配合趋势和VWAP位置给出通俗建议。\n    ",
-  "input_schema": {
-    "type": "object",
-    "properties": {
-      "code": { "title": "Code", "type": "string" }
-    },
-    "required": ["code"],
-    "title": "intraday_analysisArguments"
+  "name": "EnterPlanMode",
+  "input": {}
+}
+```
+
+- 主 loop 仍为 **Opus**，`tools=26`
+- `input` 为空对象
+- 进入后下一 turn 可立刻调用 **Agent** 做调研（Turn 12 连续 2 个 Agent）
+
+### 1.2 计划文件写入（Turn 32）
+
+```json
+{
+  "name": "Write",
+  "input": {
+    "file_path": "/Users/youngcan/.claude/plans/snoopy-enchanting-candle.md",
+    "content": "# Plan: Intraday Analysis Module\n\n## Context\n..."
   }
 }
 ```
 
-与内置工具（如 `Read`）**结构完全一致**：`name` + `description` + `input_schema`。唯一区别是命名规则 `mcp__<server>__<tool>`。
+计划路径模式：`~/.claude/plans/{形容词}-{形容词}-{名词}.md`（随机 slug，与 `trace_200510` 的 `twinkling-baking-corbato.md` 同型）。
 
-`input_schema.title` 来自 FastMCP 自动生成（`{function_name}Arguments`），非手写。
-
----
-
-## 3. MCP tool_use / tool_result 往返
-
-![MCP tool_use 调用 + tool_result 完整往返](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-mcp-tool-result.png)
-
-![Turn 4 Response — mcp__wyckoff__portfolio 调用](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-mcp-tool-use.png)
-
-### 3.1 调用（Turn 4，Opus）
+### 1.3 退出（Turn 33）
 
 ```json
 {
-  "type": "tool_use",
-  "id": "toolu_bdrk_01CivZZQWsHx1P42ivgKDx6G",
-  "name": "mcp__wyckoff__portfolio",
-  "input": { "mode": "diagnose" }
+  "name": "ExitPlanMode",
+  "input": {}
 }
 ```
 
-### 3.2 结果（Turn 5 user message）
+Turn 33 同轮 **Opus**、`tools=26` 恢复；Turn 35 即开始 TaskCreate 批量任务（见 [（七）§3](Claude-Code-Context-7#3-taskcreate--taskupdate-运行时形态)；终端 checklist UI 见 [（七）§3.2](Claude-Code-Context-7#32-状态流转session-2a7e379a-turn-3699)）。
+
+### 1.4 Plan 阶段的特殊请求（Turn 17 / 19 / 23）
+
+`session-2a7e379a` 在 Plan 期间出现 **`tools=0`、`messages=1`** 的 Opus 请求——user 块为**单文件大段源码**（如 `tail_buy_job.py` 全文），响应 usage 有 input、**content 为空或未完整入库**。
+
+推断（⚠️ 高置信）：Plan Mode 下的 **只读审阅轮**——把文件内容当作 user message 送进模型，且**暂时卸掉 tools**，避免误改代码。精确触发条件 trace 未标注。
+
+### 1.5 Plan 阶段主动 Read AGENTS.md（`session-2a7e379a` T30–31）
+
+Wyckoff 项目把 **`AGENTS.md` 标为 canonical quality spec**，但 [（一）§4.4.1](Claude-Code-Context-1#441-claudemd-指令claudemd) 已证实：`# claudeMd` **只 inline 仓库根 `CLAUDE.md`**，不会自动附带 `Contents of .../AGENTS.md`。
+
+Claude Code TUI 在 Plan 阶段可见模型并行 Read 业务代码与规范文件（与 trace Turn 30–31 一致）：
+
+![Plan 阶段 Read tail_buy_strategy、CLAUDE.md、AGENTS.md](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-plan-read-agents.png)
+
+Plan 收尾写计划文件前，主 loop Opus 会 **主动 Read**：
+
+| Turn | 工具 | 目标 | 说明 |
+|------|------|------|------|
+| 30 | Bash | `head -5 .../AGENTS.md` + `grep def ... tail_buy_strategy.py` | 快速确认规范存在、函数规模 |
+| 30 | Read | `core/tail_buy_strategy.py` offset 157 limit 110 | 分钟线相关 `_ensure_intraday_df` 等 |
+| 31 | Read | `AGENTS.md` limit 50 | 质量规范前 50 行进 `tool_result` |
+
+Turn 32 随即 **Write** `~/.claude/plans/snoopy-enchanting-candle.md`（Intraday Analysis Module 计划），Turn 33 **ExitPlanMode**。
+
+**含义**：当 CLAUDE.md 只 *引用* AGENTS.md 而不 inline 全文时，Plan / 编码阶段模型常通过 **Read** 补全规范——这与 claude-tap 自身每轮自动注入 `.claude/CLAUDE.md`（内文含 AGENTS 链接）是同一模式的两面：**引用在 claudeMd，全文靠 Read**。
+
+---
+
+## 2. Plan 与 Agent 子循环的时序
+
+`session-2a7e379a` Turn 11–33 简化：
+
+```
+T11  Opus  EnterPlanMode
+T12  Opus  Agent ×2          ← 启动子 agent
+T13–29 Sonnet/Opus 交替      ← 子 loop（tools=17）+ 偶发 tools=0 审阅
+T30–31 Opus  Bash/Read       ← 主 loop 继续充实计划
+T32  Opus  Write → plans/*.md
+T33  Opus  ExitPlanMode
+T34  Sonnet metadata（短 JSON，见（二））
+T35  Opus  TaskCreate ×5
+```
+
+`trace_200510` 同类片段（Turn 30–42）：
+
+```
+T30 EnterPlanMode
+T31 Agent → T32–39 Sonnet 子循环（Explore L4）
+T40 Write 计划文件
+T41 AskUserQuestion
+T42 Edit 计划（基于用户答案）
+```
+
+**未观察到 ExitPlanMode**（108 条会话可能在退出 Plan 前结束，或用户手动切回）。完整 Enter→Exit 以 **`session-2a7e379a`** 为准。
+
+---
+
+## 3. AskUserQuestion
+
+### 3.1 工具调用（`trace_200510` Turn 41）
 
 ```json
 {
-  "type": "tool_result",
-  "tool_use_id": "toolu_bdrk_01CivZZQWsHx1P42ivgKDx6G",
-  "content": [
-    {
-      "type": "text",
-      "text": "{\n  \"portfolio_id\": \"USER_LIVE:local\",\n  \"free_cash\": 0.0,\n  \"position_count\": 3,\n  \"successful_count\": 3,\n  \"diagnostics\": [{\"code\": \"300825\", \"health\": \"🔴危险\", ...}]\n}"
-    }
-  ]
+  "name": "AskUserQuestion",
+  "input": {
+    "questions": [
+      {
+        "question": "L2 的「加速突破」通道标签应该归入哪个 track？...",
+        "header": "Track 归属",
+        "options": [
+          { "label": "trend_channel_tags (Recommended)", "description": "..." },
+          { "label": "accum_channel_tags", "description": "..." },
+          { "label": "两轨都算", "description": "..." }
+        ],
+        "multiSelect": false
+      },
+      {
+        "question": "L5 洗盘过滤的确认天数 exit_confirm_days 默认设多少？",
+        "header": "...",
+        "options": [ ... ]
+      }
+    ]
+  }
 }
 ```
 
-完整 portfolio 诊断返回 **2,173 字符** JSON，含每只持仓的 Wyckoff 结构评估。
+特征：结构化 **单选/多选**，带 `header` + `options[].label/description`；可同时问多题。
 
-### 3.3 错误返回
+### 3.2 用户答案回到 messages（Turn 42 tool_result）
 
-MCP server 内部异常时返回 JSON error（非 HTTP 错误）：
-
-```json
-{ "error": "未配置 TICKFLOW_API_KEY，无法获取分钟线数据" }
+```text
+Your questions have been answered: "L2 的「加速突破」通道标签应该归入哪个 track？..."="trend_channel_tags (Recommended)", "L5 洗盘过滤的确认天数 exit_confirm_days 默认设多少？"="2天 (Recommended)". You can now continue with these answers in mind.
 ```
 
-模型收到后会向用户解释原因并调整策略——行为与内置工具的 `is_error: true` 一致。
+- 答案以 **tool_result 纯文本** 注入，不是新的 user 打字
+- 推荐项带 `(Recommended)` 后缀（客户端默认选中？trace 未区分 UI 点击 vs 默认）
+- 下一轮 Opus 直接 **Edit** 计划文件（Turn 42）
+
+### 3.3 与 Permission 的关系
+
+本次 trace **未见** Allow/Deny 按钮文案进 API；AskUserQuestion 是 **计划/design 阶段** 的结构化选择题，与 Bash 危险命令权限弹窗是不同机制（后者在保留 trace 中证据较少，本篇不展开）。
 
 ---
 
-## 4. 并行 MCP 调用
+## 4. 与 Agent Loop 的关系
 
-Turn 6 同轮输出 **3 个** `mcp__wyckoff__search_stock_by_name`：
-
-```json
-[
-  { "name": "mcp__wyckoff__search_stock_by_name", "input": { "keyword": "福日电子" } },
-  { "name": "mcp__wyckoff__search_stock_by_name", "input": { "keyword": "阿尔特" } },
-  { "name": "mcp__wyckoff__search_stock_by_name", "input": { "keyword": "苏州天脉" } }
-]
+```mermaid
+stateDiagram-v2
+    [*] --> Coding: Opus 主 loop
+    Coding --> PlanEnter: EnterPlanMode
+    PlanEnter --> Research: Agent → Sonnet 子循环
+    Research --> PlanWrite: Write ~/.claude/plans/*.md
+    PlanWrite --> Ask: AskUserQuestion（可选）
+    Ask --> PlanWrite: 答案 → Edit 计划
+    PlanWrite --> PlanExit: ExitPlanMode
+    PlanExit --> Coding: TaskCreate / 正常编码
 ```
 
-Turn 7 同轮 3 个 `update_portfolio`（add 操作）；Turn 11 同轮 3 个 `intraday_analysis`。
-
-**行为与内置工具并行完全一致**：客户端并发调用 MCP server，3 个 tool_result 在下一轮 user message 中按 `tool_use_id` 配对返回。
+Plan Mode **不替换** [（二）](Claude-Code-Context-2) 的 stop_reason 模型；只是在 loop 内多一段「只允许改 plan 文件 / 问答」的行为约束（具体约束在 EnterPlanMode 后的 system 或 tool 描述中，trace 未单独 diff system block——Turn 11 vs 12 的 system 长度相同 27740 chars）。
 
 ---
 
-## 5. 完整会话时序
+## 5. 数据速查
 
-`session-ccaae2f6`（27 条 API，持仓诊断场景）：
-
-```
-T1   Sonnet  msgs= 1  tools= 0  stop=end_turn    ← 标题预检
-T2   Opus    msgs= 1  tools=43  stop=tool_use     ← ListMcpResourcesTool
-T3   Opus    msgs= 3  tools=43  stop=end_turn     ← 介绍可用工具
-T4   Opus    msgs= 5  tools=43  stop=tool_use     ← portfolio(diagnose)
-T5   Opus    msgs= 7  tools=43  stop=end_turn     ← 持仓为空，提示添加
-T6   Opus    msgs= 9  tools=43  stop=tool_use     ← search_stock ×3
-T7   Opus    msgs=11  tools=43  stop=tool_use     ← update_portfolio ×3
-T8   Opus    msgs=13  tools=43  stop=tool_use     ← portfolio(diagnose)
-T9   Opus    msgs=15  tools=43  stop=end_turn     ← 诊断报告输出
-T10  Opus    msgs=17  tools=43  stop=end_turn     ← 用户追问
-T11  Opus    msgs=17  tools=43  stop=tool_use     ← intraday_analysis ×3
-T12  Opus    msgs=19  tools=43  stop=end_turn     ← 报错(缺 API key)
-...
-T20  Opus    msgs=33  tools=43  stop=tool_use     ← market_overview + market_regime
-T22  Opus    msgs=37  tools=43  stop=tool_use     ← update_portfolio(set_cash)
-```
-
-关键观察：
-
-- **tools=43 贯穿全程**：一旦连接，MCP 工具每轮都在
-- **模型调度**：仅 T1 用 Sonnet（标题），其余全 Opus
-- **stop_reason 机制不变**：`tool_use` → 客户端执行 → `tool_result` 回注 → 下一轮
+| 指标 | session-2a7e379a | trace_200510 |
+|------|-------------|-------------|
+| EnterPlanMode | T11 | T30 |
+| ExitPlanMode | T33 | 无 |
+| AskUserQuestion | 无 | T41 |
+| 计划文件 | `snoopy-enchanting-candle.md` | `twinkling-baking-corbato.md` |
+| Plan 期间 Agent | T12 | T31 |
+| Plan 期间 Read AGENTS.md | T31（limit 50） | 无 |
+| claudeMd 路径 | `{repo}/CLAUDE.md` | 未观测 |
 
 ---
 
-## 6. 通用 MCP 工具：ListMcpResourcesTool
-
-Turn 2 模型首次响应即调用：
-
-```json
-{ "name": "ListMcpResourcesTool", "input": {} }
-```
-
-返回：`"No resources found. MCP servers may still provide tools even if they have no resources."`
-
-另有 `ReadMcpResourceTool`（参数：`server` + `uri`），用于读取 MCP server 暴露的静态资源（如配置文件、数据集 URI）。本次 trace 未触发。
-
----
-
-## 7. MCP 工具清单（session-ccaae2f6）
-
-| 工具名 | 参数 | 调用次数 |
-|--------|------|---------|
-| `ListMcpResourcesTool` | `server?` | 1 |
-| `mcp__wyckoff__portfolio` | `mode` | 2 |
-| `mcp__wyckoff__search_stock_by_name` | `keyword` | 3 |
-| `mcp__wyckoff__update_portfolio` | `action, code, name, ...` | 4 |
-| `mcp__wyckoff__intraday_analysis` | `code` | 6 |
-| `mcp__wyckoff__get_market_overview` | — | 1 |
-| `mcp__wyckoff__market_regime` | — | 1 |
-| `mcp__wyckoff__analyze_stock` | `code, mode, cost, days` | 0 |
-| `mcp__wyckoff__generate_ai_report` | `stock_codes` | 0 |
-| `mcp__wyckoff__wyckoff_diagnose` | `code` | 0 |
-| `mcp__wyckoff__run_backtest` | `start, end, ...` | 0 |
-| `mcp__wyckoff__screen_stocks` | `board` | 0 |
-| ... | | |
-
-19 次 MCP tool_use，覆盖 7 个不同工具。
-
----
-
-## 8. 与 Skills / 内置工具的对比
-
-| | 内置工具 | Skill | MCP 工具 |
-|--|---------|-------|----------|
-| 来源 | Claude Code 写死 | `.claude/skills/` YAML | 外部 MCP server 进程 |
-| 注册 | 始终存在 | `Skill` tool 内触发 | 连接后动态注入 tools 数组 |
-| 命名 | `Read`, `Bash`, ... | `/skill-name` | `mcp__<server>__<tool>` |
-| tools 数组 | 26 个 | 不体现（走 Skill 转发） | 额外 +N 个 |
-| input_schema | 手写 | 无（自然语言 prompt） | FastMCP 自动生成 |
-| 执行者 | CC 客户端 | CC 客户端 + 模型 | CC 客户端 → MCP server |
-| tool_result 格式 | text/image blocks | text | text（JSON string） |
-
----
-
-## 9. 开发侧证据（`trace_172109`）
-
-568 次 API 的 [WyckoffAgent](https://github.com/YoungCan-Wang/WyckoffTradingAgent) 开发会话中，工程师编写 `mcp_server.py`（大量 Read/Edit），但 **tools=26 始终不变**——因为该会话本身未连接 MCP，只是在写 server 代码。
-
-与 `session-ccaae2f6` 的区别：
-
-| | trace_172109（开发） | session-ccaae2f6（使用） |
-|--|---------------------|------------------------|
-| 目的 | 编写 MCP server | 调用 MCP 工具 |
-| tools 数量 | 26 | 43 |
-| mcp__ 调用 | 0 | 19 |
-| 相关代码 | Read/Edit `mcp_server.py` | 模型调用 `mcp__wyckoff__*` |
-
----
-
-## 10. 可观测事实 vs 推断
+## 6. 可观测事实 vs 推断
 
 | 结论 | 可信度 |
 |------|--------|
-| 连接 MCP 后 tools 从 26 增至 43 | ✅ session-ccaae2f6 |
-| MCP 工具命名 `mcp__<server>__<tool>` | ✅ |
-| tool_use / tool_result 与内置工具 wire 格式一致 | ✅ |
-| 并行 MCP 调用（同轮多个 tool_use）正常工作 | ✅ T6/T7/T11 |
-| MCP 错误以 JSON `{"error": "..."}` 返回 | ✅ T12 |
-| `ListMcpResourcesTool` 为首次调用 | ✅ T2 |
-| input_schema.title 来自 FastMCP 自动生成 | ✅ `*Arguments` 后缀 |
-| MCP 连接失败时 tools 仍为 26（静默降级） | ✅ session-ffcb08f5 |
-| `ReadMcpResourceTool` 的实际返回格式 | ❓ 未触发 |
+| Enter/ExitPlanMode input 为空 `{}` | ✅ |
+| 计划写入 `~/.claude/plans/*.md` | ✅ |
+| Plan 期间可调用 Agent；历史样本中的子循环使用 Sonnet | ✅ 样本事实；模型不是固定规则 |
+| AskUserQuestion 答案经 tool_result 回注 | ✅ |
+| Plan 阶段可 Read AGENTS.md（非 claudeMd 注入） | ✅ session-2a7e379a T31 |
+| `tools=0` 单文件审阅轮为 Plan 专属 | ⚠️ 高置信推断 |
+| ExitPlanMode 后 system prompt 变化 | ❓ 未 diff 出差异 |
 
 ---
 
 ## 上一篇 / 下一篇 / 系列索引
 
-- [（七）Plan Mode 与用户确认](Claude-Code-Context-7)
-- [（九）Agent 子代理](Claude-Code-Context-9)
+- [（七）Task 任务与后台通知](Claude-Code-Context-7)
+- [（九）MCP 集成](Claude-Code-Context-9)
 - [系列索引](Claude-Code-Context-Index)

@@ -14,11 +14,11 @@
 - [[（二）Agent Loop|Claude-Code-Context-2]]
 - [[（三）上下文压缩|Claude-Code-Context-3]]
 - [[（四）Skills 技能系统|Claude-Code-Context-4]]
-- [[（五）Memory 记忆系统|Claude-Code-Context-5]]
-- [[（六）Task 与后台通知|Claude-Code-Context-6]]
-- [[（七）Plan Mode|Claude-Code-Context-7]]
-- [[（八）MCP 集成|Claude-Code-Context-8]]
-- [[（九）Agent 子代理|Claude-Code-Context-9]]
+- [[（五）Agent 子代理|Claude-Code-Context-5]]
+- [[（六）Memory 记忆系统|Claude-Code-Context-6]]
+- [[（七）Task 与后台通知|Claude-Code-Context-7]]
+- [[（八）Plan Mode|Claude-Code-Context-8]]
+- [[（九）MCP 集成|Claude-Code-Context-9]]
 
 **Codex App 工作机制（9 篇）**
 

@@ -1,463 +1,288 @@
-# Claude Code 工作机制（五）：Memory 记忆系统
+# Claude Code 工作机制（五）：Agent 子代理——触发、隔离与结果回填
 
-> 本文拆解 Claude Code 的 Memory（记忆）系统——一个纯文件 + prompt 驱动的跨会话记忆机制。
-> 日志来源：使用 Claude Code 开发 [WyckoffAgent](https://github.com/YoungCan-Wang/WyckoffTradingAgent) 时的真实 API 会话（`trace_172109.jsonl`，568 次）；以及撰写本 wiki 系列时 claude-tap 仓库内的会话（Claude 本地 JSONL `07e6c1e4…`，含低优先级 memory 写入）。
+> 本文以 Claude Code 2.1.246 的 `Agent` / `Skill` 工具定义、[官方 Subagents 文档](https://code.claude.com/docs/en/sub-agents)和系列历史 API 请求为依据，说明子代理如何启动、获得上下文、独立运行并把结果交还主对话。
 >
 > **系列目录**：
 > - [（一）请求结构全解](Claude-Code-Context-1)
 > - [（二）Agent Loop 与运行时机制](Claude-Code-Context-2)
 > - [（三）上下文压缩](Claude-Code-Context-3)
 > - [（四）Skills 技能系统](Claude-Code-Context-4)
-> - **（五）Memory 记忆系统** ← 本文
-> - [（六）Task 任务与后台通知](Claude-Code-Context-6)
-> - [（七）Plan Mode 与用户确认](Claude-Code-Context-7)
-> - [（八）MCP 集成](Claude-Code-Context-8)
-> - [（九）Agent 子代理](Claude-Code-Context-9)
+> - **（五）Agent 子代理** ← 本文
+> - [（六）Memory 记忆系统](Claude-Code-Context-6)
+> - [（七）Task 任务与后台通知](Claude-Code-Context-7)
+> - [（八）Plan Mode 与用户确认](Claude-Code-Context-8)
+> - [（九）MCP 集成](Claude-Code-Context-9)
+
+---
+
+## 本章如何标记证据
+
+子代理同时涉及公开产品能力和客户端内部调度。为了避免把“产品支持”写成“本次聊天已经发生”，本章把依据分成三类：
+
+| 标记 | 含义 |
+|------|------|
+| **官方文档** | Anthropic 公开说明的产品行为 |
+| **当前工具契约** | Claude Code 2.1.246 实际发给模型的 `Agent` / `Skill` 描述与参数 Schema |
+| **Trace 实测** | 系列历史请求中真正出现过的 tool call、子循环和结果回填 |
+
+只有第三类能够证明某条路径在样本中实际运行过。工具定义出现一个参数，只能证明客户端向模型提供了该能力，不能证明当前会话已经使用它。
 
 ---
 
 ## 一句话总结
 
-Memory = 磁盘上的 Markdown 文件 + System Prompt 里的读写指令 + 每轮注入的 MEMORY.md 索引。没有专用 API，模型用标准的 Write/Read/Edit tool 自己操作文件。
+子代理不是主模型的一次“更长思考”，而是由 Claude Code 启动的另一条 Agent Loop：它有自己的上下文、模型与工具集合，独立运行后只把结果交回主对话。主对话保留结论，不必吞下子循环读取过的全部文件和中间步骤。
 
----
-
-## 1. Memory 不是"模型的记忆"
-
-Claude 模型本身**没有跨会话记忆**——每次新对话都是从零开始。Claude Code 的 Memory 系统是客户端的工程方案：
-
-```
-┌────────────────────────────────────────────────────────────┐
-│                Memory = 三层组合                              │
-├──────────────────┬─────────────────────────────────────────┤
-│ 1. 指令层         │ System Prompt 中 12,833 字符的规则        │
-│                  │ (定义类型、格式、何时读写)                  │
-├──────────────────┼─────────────────────────────────────────┤
-│ 2. 索引层         │ MEMORY.md 内容注入到每轮 system-reminder  │
-│                  │ (模型每轮都能"看到"记忆索引)               │
-├──────────────────┼─────────────────────────────────────────┤
-│ 3. 存储层         │ ~/.claude/projects/<project>/memory/     │
-│                  │ (标准文件系统，Write/Read/Edit 操作)       │
-└──────────────────┴─────────────────────────────────────────┘
+```text
+主 Agent Loop
+    │
+    ├── Agent tool_use ───────────────┐
+    │                                │
+    └── Skill context: fork ──────┐  │
+                                  ▼  ▼
+                             独立子 Agent Loop
+                                  │
+                         前台结果或后台通知
+                                  │
+                                  ▼
+                             回到主 Agent Loop
 ```
 
 ---
 
-## 2. 存储结构
+## 1. 哪些路径会启动子代理
 
-### 目录布局
+### 1.1 模型直接调用 `Agent`
 
-```
-~/.claude/projects/-Users-youngcan-stock-Wyckoff-Analysis/memory/
-├── MEMORY.md                          ← 索引文件（每轮注入到 context）
-├── user_goal.md                       ← user 类型
-├── feedback_code_style.md             ← feedback 类型
-├── feedback_web_strategy.md
-├── feedback_strategy_principles.md
-├── project_react_migration.md         ← project 类型
-├── project_data_isolation.md
-├── project_reactmind_learnings.md
-├── project_branch_strategy.md
-└── reference_strategy_decay.md        ← reference 类型
-```
-
-### MEMORY.md 索引文件
-
-```markdown
-- [User goal](user_goal.md) — 通过迭代 Wyckoff Agent 来掌握 Agent 开发能力
-- [Feedback: code style](feedback_code_style.md) — 代码不要死代码，注释只留终态，代码量简洁
-- [Feedback: web strategy](feedback_web_strategy.md) — Web 端不增加页面，新功能都放在 Agent 里
-- [Project: React migration](project_react_migration.md) — Streamlit 将迁移到 React，CLI-first 迭代策略
-- [Project: data isolation](project_data_isolation.md) — 路线A：信号共享，持仓/配置按用户隔离
-- [Project: ReactMind learnings](project_reactmind_learnings.md) — 从公司 1024 Agent 提炼的 8 条改进方向
-- [Feedback: strategy principles](feedback_strategy_principles.md) — 风控靠代码不靠LLM，改动先回测后上线
-- [Ref: strategy decay](reference_strategy_decay.md) — 策略衰减三机制 + 对抗衰减的工业化迭代体系
-- [Project: branch strategy](project_branch_strategy.md) — main=策略本地代码, feature/api=策略走API
-```
-
-每行 < 150 字符，上限 200 行（超出被截断）。只有索引被注入 context，完整内容需要模型主动 Read。
-
-### 单条 Memory 文件格式
-
-```markdown
----
-name: project-branch-strategy
-description: main vs feature/api 分支区别：策略本地代码 vs API调用，其余一致需同步
-metadata:
-  type: project
----
-
-`main` 分支的策略逻辑是本地代码实现；`feature/api` 分支的策略逻辑通过调用 WyckoffStrategyAPI 实现。
-
-除策略实现方式外，两个分支的所有其他改动（web UI、CLI、工具、基础设施）必须保持一致。
-
-**Why:** 策略代码是私有的，不能公开发布。API 方式隔离了策略实现。
-
-**How to apply:** 任何非策略相关的 commit 都需要同步到两个分支。
-```
-
----
-
-## 3. 四种 Memory 类型
-
-System Prompt 中定义了 4 种 memory 类型，每种有明确的触发条件和格式要求：
-
-| 类型 | 用途 | 触发时机 | 格式 |
-|------|------|----------|------|
-| `user` | 用户角色、目标、知识背景 | 了解到用户是谁 | 事实描述 |
-| `feedback` | 用户对工作方式的纠正或确认 | "不要这样做" / "对，就这样" | 规则 + Why + How to apply |
-| `project` | 项目动态（谁在做什么、截止日期） | 了解到项目上下文 | 事实 + Why + How to apply |
-| `reference` | 外部系统的指针 | 了解到外部资源位置 | 资源描述 + 何时查看 |
-
-### 各类型详细规则
-
-**user（用户画像）**
-
-| 字段 | 内容 |
-|------|------|
-| 触发 | 了解到用户的角色、目标、职责、知识背景 |
-| 用途 | 让未来对话针对用户经验水平调整（高级工程师 vs 初学者） |
-| body 格式 | 事实描述（无固定结构） |
-
-**feedback（行为纠正与确认）**
-
-| 字段 | 内容 |
-|------|------|
-| 触发 | 用户纠正（"不要这样做"）**或确认**（"对，就这样"、接受非常规选择） |
-| 用途 | 避免重复犯错，同时保留已验证的成功路径 |
-| body 格式 | 规则 → `**Why:**`（原因）→ `**How to apply:**`（适用场景） |
-
-关键设计：**同时记录失败和成功**。System prompt 原文："Record from failure AND success: if you only save corrections, you will avoid past mistakes but drift away from approaches the user has already validated, and may grow overly cautious."
-
-**project（项目动态）**
-
-| 字段 | 内容 |
-|------|------|
-| 触发 | 了解到谁在做什么、为什么做、截止日期 |
-| 用途 | 理解请求背后的约束和动机 |
-| body 格式 | 事实/决定 → `**Why:**` → `**How to apply:**` |
-
-关键规则：**相对日期必须转为绝对日期**。System prompt 原文："Always convert relative dates in user messages to absolute dates when saving (e.g., 'Thursday' → '2026-03-05'), so the memory remains interpretable after time passes."
-
-**reference（外部指针）**
-
-| 字段 | 内容 |
-|------|------|
-| 触发 | 了解到外部系统中资源的位置和用途 |
-| 用途 | 用户引用外部系统时知道去哪找信息 |
-| body 格式 | 资源描述 + 何时查看 |
-
-### 跨记忆链接机制
-
-Memory body 中可以用 `[[name]]` 引用其他 memory 的 slug：
-
-```markdown
-策略代码不能公开；API 方式隔离了实现。详见 [[feedback_strategy_principles]]。
-```
-
-System prompt 原文："Link related memories with `[[their-name]]`… a `[[name]]` that doesn't match an existing memory yet is fine; it marks something worth writing later, not an error."
-
-### 触发示例（System Prompt 原文）
-
-```
-user: I've been writing Go for ten years but this is my first time touching the React side
-assistant: [saves user memory: deep Go expertise, new to React — frame frontend in backend analogues]
-
-user: don't mock the database in these tests — we got burned last quarter
-assistant: [saves feedback memory: integration tests must hit real DB. Why: mock/prod divergence]
-
-user: yeah the single bundled PR was the right call here
-assistant: [saves feedback memory: for refactors, user prefers one bundled PR. Confirmed approach — not a correction]
-
-user: we're freezing all non-critical merges after Thursday — mobile team cutting release
-assistant: [saves project memory: merge freeze begins 2026-03-05. Flag non-critical PRs after that date]
-```
-
-### 禁止存储的内容
-
-- 代码模式、架构、文件路径（从代码直接读取）
-- Git 历史（`git log` / `git blame` 是权威来源）
-- 调试方案（修复已在代码中）
-- CLAUDE.md 中已记录的内容
-- 临时任务状态（用 TaskCreate，不用 memory）
-
-即使用户明确说"记住这个"，如果内容属于上述类别，模型应该追问"这里面什么是真正意外的？"——只保留非显而易见的部分。
-
-### 验证规则（推荐前先确认）
-
-Memory 可能已过时。System prompt 要求模型在基于 memory 给建议前：
-
-- 如果 memory 提到文件路径 → 先确认文件存在
-- 如果 memory 提到函数/flag → 先 grep 确认
-- "The memory says X exists" ≠ "X exists now"
-- 总结 repo 状态的 memory 是时间冻结的快照 → 优先用 `git log` 查当前状态
-
----
-
-## 4. 运行时注入机制
-
-### 4.1 指令注入（System Prompt）
-
-Memory 的操作规则写在 System Prompt 的 `# auto memory` 段（约 12,833 字符），模型每次生成响应时都会遵从这些规则。以下是从真实的本地 API trace 中提取的指令核心结构和说明：
-
-#### 4.1.1 核心指令原文与规则定义
-
-##### A. 本地持久化路径声明
-系统会在 `# auto memory` 章节的第一句明确告知模型其本地持久化目录（路径依据当前工作目录 Slug 动态替换）：
-> "You have a persistent, file-based memory system at `/Users/youngcan/.claude/projects/-Users-youngcan-claude-tap/memory/`. This directory already exists — write to it directly with the Write tool (do not run mkdir or check for its existence)."
-> *(注：模型无需在写入前进行 `mkdir`，而是直接调用 `Write` 工具)*
-
-##### B. 四种记忆类型的 Prompt Schema 定义
-System Prompt 中使用 `<types><type>...</type></types>` 结构精确定义了 `user`、`feedback`、`project`、`reference` 4 种记忆类型，各类型的 `<description>`、`<when_to_save>` 和 `<how_to_use>` 定义规范如下：
-*   **`user`**：记录用户的角色、目标、职责和已有知识，以便针对不同经验背景的用户提供合适程度的解答。
-*   **`feedback`**：用户对工作方式的改进指导（包括纠错和肯定路径）。*特别强调双向记录机制（"Record from failure AND success"）：如果只存纠错，模型会变得过度谨慎并偏离已被验证的路径。* 其正文要求带 `Why:` 和 `How to apply:`。
-*   **`project`**：进行中的项目细节、业务目标、待修缺陷或事件。*特别规则：必须将相对日期（如 "Thursday"）转换为绝对日期（如 "2026-03-05"）进行落盘，确保记忆持久可读。*
-*   **`reference`**：指向外部系统（如 Linear、Slack 频道、Grafana 仪表盘）的指针信息。
-
-##### C. 显式排除清单（What NOT to save）
-Prompt 明确要求，**即使客户主动要求保存**，以下内容也禁止存入记忆系统：
-*   代码模式、约定、架构、文件路径或项目结构（应动态读取项目现状）。
-*   Git 历史、最近修改（`git log` / `git blame` 是唯一权威源）。
-*   调试方案和修复细节（修改已入码库，上下文已在 commit 里）。
-*   任何已经在 `CLAUDE.md` 中记录的内容。
-*   临时任务状态和当前会话工作细节（应使用 Task 规划，而不是 Memory）。
-
-##### D. 写入与索引更新的“两步走”协议
-*   **Step 1**：将记忆写入其独立 MD 文件（如 `feedback_testing.md`），使用 Frontmatter 声明 `name`、`description` 和 `metadata.type`。在正文中通过双括号 `[[memory-slug]]` 链接相关记忆。
-*   **Step 2**：在 `MEMORY.md` 索引中追加一行单行指针记录（每行建议限制在 150 字符以内，最多保留 200 行以防截断），不要在索引里直接写记忆正文。
-
-##### E. 建议推荐前的现场验证规则（Before recommending from memory）
-记忆随时间可能变质。模型在从记忆中提出建议前，被强制要求在代码库中进行实地检索（Read 确认文件是否存在，Grep 确认函数/Flag 是否仍存在）：
-> "The memory says X exists" is not the same as "X exists now." (记忆中记录的存在不等于当下实际存在)
-
-
-### 4.2 索引注入（system-reminder）
-
-MEMORY.md 的内容在**每轮请求**中被注入到 `<system-reminder>` block 里，与 CLAUDE.md 和 currentDate 拼接在一起：
+**当前工具契约**：当任务匹配某个 Agent 类型、需要跨多处搜索，或存在可独立并行的工作时，主模型可以输出 `Agent` tool call：
 
 ```json
 {
-  "type": "text",
-  "text": "<system-reminder>\nAs you answer the user's questions, you can use the following context:\n# claudeMd\n...\nContents of CLAUDE.md:\n...\n\nContents of /...memory/MEMORY.md (user's auto-memory, persists across conversations):\n\n- [User goal](user_goal.md) — ...\n- [Feedback: code style](feedback_code_style.md) — ...\n\n# currentDate\nToday's date is 2026/05/20.\n</system-reminder>"
+  "type": "tool_use",
+  "name": "Agent",
+  "input": {
+    "description": "Inspect authentication flow",
+    "prompt": "Trace the authentication flow from request entry to token validation, and return the relevant files and conclusions.",
+    "subagent_type": "Explore"
+  }
 }
 ```
 
-注入位置：首条 user 消息的 `<system-reminder>` block（与 claudeMd 共享同一个 block）。
+**Trace 实测**：系列历史样本中出现过单个 Agent、同一响应内两个 Agent 并行，以及子代理结束后回填主循环。它们能够证明直接 `Agent` 调度路径，但不能证明 Skill fork。
 
-**关键细节**：
+### 1.2 Skill 声明 `context: fork`
 
-- 只注入 MEMORY.md 索引（每行 ~80 字符），不注入完整 memory 文件内容
-- 模型看到索引后可以用 Read tool 按需读取某条 memory 的完整内容
-- 索引标注了 `"user's auto-memory, persists across conversations"` 帮模型理解语义
+**官方文档 / 当前工具契约**：Skill 可以在 Frontmatter 中声明独立执行上下文。客户端解析 Skill 后，直接把正文送进子代理，而不是先把正文加载到主对话再等待模型调用 `Agent`。
 
-### 4.3 注入位置图解
-
+```yaml
+---
+name: dependency-audit
+context: fork
+agent: Explore
+background: false
+---
 ```
-system-reminder block 结构：
 
-┌─────────────────────────────────────────┐
-│ # claudeMd                               │
-│ Contents of CLAUDE.md:                    │
-│   [项目指令全文]                           │
-│                                           │
-│ Contents of MEMORY.md (auto-memory):      │  ← Memory 索引在这里
-│   - [User goal] — ...                     │
-│   - [Feedback: code style] — ...          │
-│   - ...                                   │
-│                                           │
-│ # currentDate                             │
-│ Today's date is 2026/05/20.              │
-└─────────────────────────────────────────┘
+**本文 Trace 状态**：未实测。第四章的 2.1.246 最小样本只验证了 inline Skill；历史 Agent 样本也没有证据表明其来源是 `context: fork`。
+
+### 1.3 inline Skill 或模型随后主动委派
+
+如果 Skill 使用 `context: inline`，正文会先进入主对话。之后可能发生两件事：
+
+1. Skill 正文明确要求模型调用 Agent；
+2. Skill 没有要求，但模型自行判断任务适合委派。
+
+两者最终都会产生普通的 `Agent` tool call，属于模型调度，不属于 Skill 自身的 fork 模式。这个边界见[第四章 §6.4](Claude-Code-Context-4#64-不要把-skill-fork-与模型调用-agent-混为一谈)。
+
+---
+
+## 2. `Agent` tool call 决定什么
+
+### 2.1 当前参数面
+
+2.1.246 的 `Agent` Schema 暴露以下主要参数：
+
+| 参数 | 作用 | 证据 |
+|------|------|------|
+| `description` | 3–5 个词的任务摘要，供运行时和界面识别 | 当前工具契约 |
+| `prompt` | 交给子代理的具体任务 | 当前工具契约 |
+| `subagent_type` | 选择某个内置或自定义 Agent 类型 | 当前工具契约 |
+| `model` | 可选模型覆盖；未指定时由 Agent 定义或父会话决定 | 当前工具契约 |
+| `run_in_background` | 决定主循环是否等待；当前描述默认后台 | 当前工具契约 |
+| `isolation` | 可选择独立 worktree；部分环境还支持受控远程隔离 | 当前工具契约 |
+
+这里没有“子代理固定用 Sonnet”这条规则。模型、effort、工具集合来自 Agent 定义与调用参数；没有覆盖时还可能继承父会话设置。
+
+### 2.2 Agent 类型定义执行边界
+
+**官方文档**：自定义 Agent 可以通过 `.claude/agents/*.md` 定义自己的说明、工具、模型、权限与相关运行设置。Claude Code 还会向模型公布当前可用 Agent 类型及其用途。
+
+因此，`subagent_type: "Explore"` 不只是一个显示标签。它选择的是一套执行配置：子代理收到怎样的系统说明、能使用哪些工具、适合完成什么类型的任务，都可能与主代理不同。
+
+历史样本曾观测到 Explore 子代理只有 17 个工具、另一个专用 Agent 只有 4 个工具。它们是那些样本的具体配置，不是当前版本的固定数量。
+
+---
+
+## 3. 子代理到底继承多少上下文
+
+### 3.1 新 Agent 调用默认是一条新任务
+
+**当前工具契约**明确要求 `prompt` 描述子代理要完成的任务，并说明新的 `Agent` 调用会启动新的 Agent；继续已有 Agent 应使用消息机制，而不是再创建一个同名 Agent。
+
+所以编写 Agent prompt 时，不能默认它自然知道主对话刚刚讨论的文件、约束和目标。真正影响任务的输入应写进 prompt，或由所选 Agent 类型明确提供。
+
+### 3.2 “子代理永远看不到主历史”也不准确
+
+不同启动路径可以有不同的继承策略。普通专用 Agent 通常以任务 prompt 和自身配置开始；fork 类型则可能继承父会话上下文和模型。恢复或继续一个已经存在的 Agent，也会保留该 Agent 自己此前积累的上下文。
+
+因此，当前能写成稳定规则的是：
+
+- 子代理拥有独立上下文窗口；
+- 新的普通 Agent 调用不应依赖未写入 prompt 的隐含对话；
+- 是否复制父上下文取决于具体 Agent 类型和启动路径；
+- 继续已有 Agent 与重新创建 Agent 不是同一件事。
+
+旧文章把“prompt 必须自包含”扩大成“所有子代理都绝对看不到主历史”，范围过大。本章不再沿用这个绝对结论。
+
+---
+
+## 4. 前台与后台是调度方式，不是两种 Agent
+
+### 4.1 前台等待
+
+当 `run_in_background: false`，主流程的下一步依赖子代理结果时，客户端可以等待子代理完成，再把结果带回主循环。
+
+**Trace 实测**：历史样本中的 Agent 调用表现为主循环暂停、子循环连续运行、最终结果作为与原 tool call 配对的 `tool_result` 回到主 messages。
+
+### 4.2 后台运行
+
+**当前工具契约**：2.1.246 的 Agent 描述把后台设为默认选择。调用首先返回 Agent 身份，完成后再通过运行时通知告知主对话；主模型不能提前编造结果，也不应重复启动同一任务。
+
+后台只改变“主循环是否等待”，不改变子代理拥有独立上下文这一事实。主模型可以继续处理其他独立工作，用户也可以在 Agent 运行期间插入新消息。
+
+### 4.3 继续已有 Agent
+
+**当前工具契约**：要让同一 Agent 接着调查，应向已有 Agent 发送后续消息。新的 `Agent` tool call 会创建新任务，不会自动恢复之前的子代理上下文。
+
+这使子代理具备两种生命周期：
+
+```text
+一次性任务：Agent → 完成 → 返回结果
+持续任务：  Agent → 中间结果 → 后续消息 → 继续原上下文
 ```
 
 ---
 
-## 5. 写入流程实例（从 trace 观察）
+## 5. Trace 中实际看到了什么
 
-### 5.1 Wyckoff：分支策略（`trace_172109` Turn 521–523）
+### 5.1 启动：主模型输出 `Agent` tool call
 
-用户输入：
-> "main分支和feature/api的区别就是一个策略是本地代码另一个策略是通过调用api实现的 别的都要一致"
-
-模型判断这条信息具备跨会话价值，自主触发 memory 保存：
-
-| Turn | 操作 | 内容 |
-|------|------|------|
-| 521 | `Write` | 创建 `memory/project_branch_strategy.md`（frontmatter + 正文） |
-| 521 | 回复用户 | "已同步。我把这个理解记下来。" |
-| 522 | `Read` | 读取现有 `MEMORY.md` 确认索引当前状态 |
-| 523 | `Edit` | 在 MEMORY.md 末尾追加一行新条目 |
-
-**模型的输出文本**只有一句 "已同步。我把这个理解记下来。"——存储操作对用户几乎透明。
-
-#### 写入后的效果
-
-从 Turn 524 开始，每轮请求的 system-reminder 中都会包含新增的这行：
-
-```
-- [Project: branch strategy](project_branch_strategy.md) — main=策略本地代码, feature/api=策略走API，其余同步
-```
-
-下次新会话开始时，模型看到这行索引就"知道"这个项目有双分支策略，无需用户重复解释。
-
-### 5.2 claude-tap：低优先级待办（会话 `07e6c1e4`，2026-05-27）
-
-写 wiki 系列（刚改完 [（二）§4](Claude-Code-Context-2) Sonnet 调度数据）时，用户顺手记一条 **Wyckoff 侧**的低优先级改进——当前 cwd 是 `claude-tap`，memory 因此落在 **claude-tap 项目目录**，而非 Wyckoff 仓库：
-
-![低优先级备注触发 project memory 保存](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-memory-save.png)
-
-TUI 底部 **`Recalled 1 memory, wrote 2 memories`** 是客户端汇总行（ctrl+o 可展开），**不会**作为字面字符串出现在 API `messages` 里；对应的后端操作仍是标准 `Write`。
-
-**时序**（Claude 本地 JSONL，非 claude-tap 代理 trace）：
-
-| 步骤 | 事件 | 说明 |
-|------|------|------|
-| 1 | `subtype: away_summary` Recap | 客户端注入离开摘要："Writing a multi-part Claude Code mechanism analysis series…" |
-| 2 | 用户输入 | 「低优先级：mcp_server.py 里如果 30m 拉取失败… funnel 侧已有降级保护」 |
-| 3 | 模型 thinking | 判定为 **project** 类型、跨会话值得保留（含优先级理由） |
-| 4 | 回复 | 「记下了。保存为 project memory 以便后续处理。」 |
-| 5 | `Read` MEMORY.md | **文件不存在**（该项目 memory 目录首次使用） |
-| 6 | `Write` MEMORY.md | 创建索引（1 行） |
-| 7 | `Write` project_mcp-30m-degradation.md | 创建正文 + frontmatter（含 `originSessionId`） |
-| 8 | 回复 | 「已记录。后续有空时可以在 mcp_server.py 里给 30m fetch 加 try/except 降级。」 |
-
-落盘路径（注意 **项目 slug 随 cwd**）：
-
-```
-~/.claude/projects/-Users-youngcan-claude-tap/memory/
-├── MEMORY.md
-└── project_mcp-30m-degradation.md
-```
-
-正文摘录：
-
-```markdown
-mcp_server.py 中如果 30m 数据拉取失败，当前整个工具会失败。应改为 30m 失败时仍用 60m 单独分析。
-
-**Why:** funnel 侧已有降级保护，但 mcp_server 的工具调用入口缺少同样的容错。主任务（funnel）没这个风险，所以优先级低。
-
-**How to apply:** 低优先级改进。实现时在 30m fetch 加 try/except，失败时 log warning 并只传 60m 数据给分析逻辑。
-```
-
-**与 §5.1 的差异**：
-
-| | Wyckoff 分支策略 | claude-tap 30m 降级 |
-|--|-----------------|---------------------|
-| MEMORY.md 已存在 | ✓ | ✗（Read 报错后 Write 新建） |
-| 索引更新方式 | `Edit` 追加 | `Write` 整文件创建 |
-| 内容所属代码库 | 与 cwd 一致（Wyckoff） | **内容与 cwd 不一致**（记的是 Wyckoff 的 mcp_server，但文件在 claude-tap 项目 memory 下） |
-| 用户是否显式说「保存」 | 否 | 否（仅标注「低优先级」） |
-
-后一条说明：Memory 路径绑定 **Claude Code 项目**（`~/.claude/projects/-{cwd-with-dashes}/`），不绑定 git remote；在 A 仓库会话里备注 B 仓库的技术债，会进 A 的 memory 目录。
-
----
-
-## 6. 读取流程
-
-Memory 的读取分两级：
-
-### 被动读取（每轮自动）
-
-MEMORY.md 索引随 system-reminder 自动注入——模型**每轮都能看到所有 memory 的标题和一句话描述**。
-
-### 主动读取（按需）
-
-当模型判断某条 memory 的完整内容与当前任务相关时，使用 Read tool 读取：
+历史样本中，主循环响应包含：
 
 ```json
-{ "type": "tool_use", "name": "Read", "input": { "file_path": "~/.claude/projects/.../memory/feedback_code_style.md" } }
+{
+  "name": "Agent",
+  "input": {
+    "subagent_type": "Explore",
+    "description": "Inspect decision path",
+    "prompt": "Find the files and call chain that determine this decision, then return a concise report."
+  }
+}
 ```
 
-System Prompt 要求：
-> Before recommending from memory... If the memory names a file path: check the file exists. If the memory names a function or flag: grep for it.
+![Agent 启动：主循环输出 Agent tool call](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-agent-launch.png)
 
-即：记忆可能过时，推荐前必须验证。
+这张图只能证明主模型直接调用了 Agent。它不能证明调用来自 Skill，也不能把当时选中的模型视为当前固定策略。
+
+### 5.2 子循环拥有独立 messages
+
+一个历史 Explore 样本中，子循环的 messages 按 `1 → 3 → 5 → … → 25` 增长，持续执行 Read、Bash、Grep 等工具；主循环的 messages 没有同步吸收这些中间往返。
+
+这组请求直接支持两个结论：
+
+1. 子代理运行的是独立 Agent Loop；
+2. 子循环中间历史不会逐条并入主历史。
+
+当时样本使用 Sonnet 和 17 个工具，只能作为该会话配置的事实，不能推广成产品常量。
+
+### 5.3 返回：主循环只接收最终结果
+
+![子循环结束前：独立 messages 持续增长](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-agent-fold-turn15.png)
+![主循环恢复：只接收 Agent 最终结果](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-agent-fold-turn16.png)
+
+历史样本的子循环结束后，主循环收到一条与 Agent tool call 配对的 `tool_result`。子代理二十多条内部 messages 没有被复制回来，回来的只是最终报告。
+
+这说明“上下文隔离”并不是完全不交换信息，而是改变交换粒度：主代理拿到结论，而不是子代理探索过程中的全部读取和尝试。
+
+### 5.4 并行：多个 Agent 各自维护消息链
+
+另一个历史样本中，主模型在同一响应里发起两个 `Agent` tool call。客户端建立两条独立子循环，两边的 messages 分别增长，最终各自返回结果，并通过不同的 `tool_use_id` 与主循环配对。
+
+![双 Agent 的独立子循环交错运行](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-dual-agent-left.png)
+
+**当前工具契约**也要求：若多个任务相互独立，应在同一响应中发起多个 Agent，而不是串行等待后再启动下一个。
 
 ---
 
-## 7. 设计洞察
+## 6. 隔离的不只是消息历史
 
-### 为什么不用数据库？
+子代理的隔离可以发生在多个层次：
 
-文件系统 = 最简单的持久化 + 模型已有 Read/Write/Edit tool = 零额外开发成本。Memory 目录就是一个迷你 wiki，用现成工具操作。
+| 层次 | 可独立配置的内容 | 证据 |
+|------|------------------|------|
+| 对话上下文 | 独立 messages 与上下文窗口 | 官方文档；Trace 实测 |
+| 指令 | Agent 类型自己的系统说明 | 官方文档；当前工具契约 |
+| 工具 | 只暴露适合该任务的工具集合 | 官方文档；Trace 实测 |
+| 模型与 effort | Agent 定义、调用覆盖或父会话继承 | 当前工具契约 |
+| 文件工作区 | `isolation: "worktree"` 创建独立 Git worktree | 当前工具契约 |
+| 时间 | 后台运行，不阻塞主循环继续处理独立工作 | 当前工具契约 |
 
-### 为什么只注入索引不注入全文？
-
-- 9 条 memory 的索引 ≈ 700 字符
-- 9 条 memory 的全文 ≈ 5,000+ 字符
-- 索引足够让模型判断"要不要深入看"，按需 Read 节省 token
-
-### 为什么模型"自主"保存而不需要用户命令？
-
-System Prompt 中定义了 `when_to_save` 触发条件。模型在每轮处理用户输入时，会同时判断"这句话是否包含值得跨会话保留的信息"——如果是，就主动 Write。
-
-从 trace 看到的真实触发：用户说了分支策略的规则，模型判断这是 `project` 类型（"learn who is doing what, why"），于是自主保存。
-
-### 写入记忆或 MEMORY.md 变更会破坏当前会话的 Prompt Cache 吗？
-
-**不会**。这得益于 Claude Code 内存状态与磁盘状态隔离的工程设计：
-
-1.  **会话内消息不可变**：当模型在会话中调用工具更新磁盘上的记忆文件和 `MEMORY.md` 索引时，**当前会话内存中的 `messages[0]`（API 历史记录）不会被同步修改**。它依然保持会话启动时的快照状态。
-2.  **长对话缓存命中**：因为 `messages[0]` 字节一致，API 匹配前缀哈希时的缓存匹配（KV Cache）完全不会受到磁盘文件写入的干扰。
-3.  **冷启动延迟加载**：更新后的 `MEMORY.md` 仅在**开启下一个全新会话**（例如重新运行 `claude`）时才会被重新读取并注入。由于新会话没有先前的对话历史，这属于正常的冷启动，不会破坏已有的消息缓存。而静态的 System Prompt 和 Tools 定义（Layer 1 ~ 3）则依然可以被全局缓存命中。
-
-通过这种“当前会话保持快照、新会话延迟重载”的策略，Claude Code 完美平衡了记忆落盘与长对话下 Prompt Cache 极高命中率的性能要求。
-
-### Memory vs CLAUDE.md vs Context Compaction Summary
-
-```
-┌──────────────────┬──────────────┬────────────────┬─────────────────┐
-│                  │ Memory       │ CLAUDE.md      │ Compaction Sum  │
-├──────────────────┼──────────────┼────────────────┼─────────────────┤
-│ 持久性           │ 跨会话永久    │ 跨会话永久      │ 仅当前会话       │
-│ 写入者           │ 模型自主      │ 用户/模型       │ 压缩 API 自动   │
-│ 注入方式         │ 索引每轮注入  │ 全文每轮注入    │ 替换 messages    │
-│ 内容类型         │ 用户画像/偏好 │ 项目规则/指令   │ 对话全量摘要     │
-│ 体积            │ 索引 ~700 ch  │ 全文 ~1-3 KB   │ ~8 KB            │
-│ 可被模型修改     │ ✓（Write）    │ ✓（Edit）      │ ✗（只读）        │
-└──────────────────┴──────────────┴────────────────┴─────────────────┘
-```
+这些隔离维度彼此独立。使用后台 Agent 不等于使用 worktree；选择 worktree 也不意味着模型或工具一定改变。
 
 ---
 
-## 8. 数据速查
+## 7. 与 Skill、Task、Plan Mode 的边界
 
-| 指标 | 数值 |
-|------|------|
-| Memory 指令在 System Prompt 中的长度 | 12,833 chars |
-| Memory 指令在 System Prompt 中的位置 | block[2]（主指令块末尾，`# auto memory` 段） |
-| MEMORY.md 索引注入位置 | system-reminder block（与 claudeMd 同一 block） |
-| 索引每行长度上限 | ~150 chars |
-| 索引最大行数 | 200 行（截断） |
-| Memory 类型数量 | 4（user / feedback / project / reference） |
-| 本次 trace 中的 memory 操作次数 | Wyckoff 3 次（Write + Read + Edit）；claude-tap 首次 2×Write + 1×Read |
-| TUI「Recalled / wrote N memories」 | 客户端汇总，不在 API messages 中 |
-| Memory 目录与 cwd 关系 | 路径 slug 来自当前工作目录，内容可涉及其他仓库 |
-| 操作所用工具 | 标准 Write / Read / Edit（无专用 Memory tool） |
-| Memory 目录路径模式 | `~/.claude/projects/-{path-with-dashes}/memory/` |
+| 机制 | 它决定什么 | 是否启动独立 Agent Loop |
+|------|------------|--------------------------|
+| Skill `context: inline` | 把能力说明加载进主对话 | 否；之后模型仍可能主动调用 Agent |
+| Skill `context: fork` | 把 Skill 正文直接送入子代理 | 是 |
+| `Agent` tool call | 主模型委派一个独立任务 | 是 |
+| Task checklist | 在主会话记录待办与状态 | 否 |
+| Plan Mode | 改变主会话的规划与审批流程 | 本身不等于子代理；模型可在其中调用 Agent 调研 |
+
+因此，“出现 Agent”不能自动推出“是 Skill 启动的”，“处于 Plan Mode”也不能自动推出“一定开了子代理”。判断触发来源必须回到请求中的 tool call、Skill Frontmatter 和消息顺序。
 
 ---
 
-## 9. 可观测事实 vs 推断
+## 8. 哪些结论已经被证实
 
-| 结论 | 来源 | 可信度 |
-|------|------|--------|
-| System Prompt 含 12,833 chars 的 memory 操作指令 | trace system block[2] | ✅ 确定 |
-| MEMORY.md 索引注入到 system-reminder（与 claudeMd 合并） | trace messages 解析 | ✅ 确定 |
-| 模型用标准 Write/Read/Edit 操作 memory 文件 | Turn 521–523 tool_use | ✅ 确定 |
-| 写入为三步：Write 内容 → Read 索引 → Edit 追加 | trace_172109 时序 | ✅ 确定 |
-| 首次 memory：Read 失败 → Write 索引 + Write 正文 | 07e6c1e4 JSONL | ✅ 确定 |
-| 「低优先级」备注仍可触发 project memory | 07e6c1e4 用户原文 | ✅ 确定 |
-| Memory 路径随 cwd 项目 slug，非 git remote | claude-tap memory 存 Wyckoff 备注 | ✅ 确定 |
-| TUI Recalled/wrote 计数为客户端 UI | 无 API 字面量 | ✅ 确定 |
-| 模型自主判断保存时机（无用户命令） | Turn 521 用户原文 vs 模型行为 | ✅ 确定 |
-| 只有索引被自动注入，全文需主动 Read | trace 中 system-reminder 内容 | ✅ 确定 |
-| Memory 文件热更新（写入后下一轮即可见） | 指令文本 + Turn 524 推断 | ⚠️ 高置信推断 |
+| 结论 | 证据等级 |
+|------|----------|
+| Claude Code 支持内置与自定义子代理 | 官方文档 |
+| `Agent` 支持类型、模型、前后台与 worktree 隔离等参数 | 2.1.246 当前工具契约 |
+| Skill 可以通过 `context: fork` 进入子代理 | 官方文档与当前 `Skill` 工具契约；本文未实测 |
+| 主模型能够直接输出 `Agent` tool call | 历史 Trace 实测 |
+| 子循环拥有独立 messages，最终结果折叠回主循环 | 历史 Trace 实测 |
+| 同一响应可以启动多个独立 Agent | 历史 Trace 实测；当前工具契约支持 |
+| 子代理固定使用 Sonnet | 仅特定历史样本成立，不是当前规则 |
+| 所有子代理固定拥有 17 个工具 | 仅特定 Explore 样本成立，不是当前规则 |
+| 所有子代理都完全看不到父会话 | 不成立；取决于 Agent 类型与启动路径 |
+| 当前聊天已经实测 Skill 前台 fork 和后台 fork | 没有；当前 Skill 样本只验证 inline |
+
+---
+
+## 参考资料
+
+- [Claude Code：Create custom subagents](https://code.claude.com/docs/en/sub-agents)
+- [Claude Code：Extend Claude with skills](https://code.claude.com/docs/en/skills)
+- 本文当前工具契约：Claude Code 2.1.246，`Agent` 与 `Skill` tool definitions
+- 本文运行证据：系列历史 `Agent` 请求、独立子循环与结果回填截图
 
 ---
 
 ## 上一篇 / 下一篇 / 系列索引
 
 - [（四）Skills 技能系统](Claude-Code-Context-4)
-- [（六）Task 任务与后台通知](Claude-Code-Context-6)
+- [（六）Memory 记忆系统](Claude-Code-Context-6)
 - [系列索引](Claude-Code-Context-Index)

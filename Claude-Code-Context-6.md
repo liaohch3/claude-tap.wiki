@@ -1,195 +1,463 @@
-# Claude Code 工作机制（六）：Task 任务与后台通知
+# Claude Code 工作机制（六）：Memory 记忆系统
 
-> 本文拆解 Claude Code 的 **Task 工具族**（TaskCreate / Update / List / Output…）以及 **task-notification** 后台任务通知在 trace 里的形态。
-> 日志来源：使用 Claude Code 开发 [WyckoffAgent](https://github.com/YoungCan-Wang/WyckoffTradingAgent) 时的会话——`trace_222031.jsonl`（239 次）、`trace_200510.jsonl`（108 次）、`session-2a7e379a`（活跃会话）；Task 提醒样例来自 `trace_231138.jsonl`（claude-tap 桥接调试，非 Wyckoff 仓库）。
+> 本文拆解 Claude Code 的 Memory（记忆）系统——一个纯文件 + prompt 驱动的跨会话记忆机制。
+> 日志来源：使用 Claude Code 开发 [WyckoffAgent](https://github.com/YoungCan-Wang/WyckoffTradingAgent) 时的真实 API 会话（`trace_172109.jsonl`，568 次）；以及撰写本 wiki 系列时 claude-tap 仓库内的会话（Claude 本地 JSONL `07e6c1e4…`，含低优先级 memory 写入）。
 >
 > **系列目录**：
 > - [（一）请求结构全解](Claude-Code-Context-1)
 > - [（二）Agent Loop 与运行时机制](Claude-Code-Context-2)
 > - [（三）上下文压缩](Claude-Code-Context-3)
 > - [（四）Skills 技能系统](Claude-Code-Context-4)
-> - [（五）Memory 记忆系统](Claude-Code-Context-5)
-> - **（六）Task 任务与后台通知** ← 本文
-> - [（七）Plan Mode 与用户确认](Claude-Code-Context-7)
-> - [（八）MCP 集成](Claude-Code-Context-8)
-> - [（九）Agent 子代理](Claude-Code-Context-9)
+> - [（五）Agent 子代理](Claude-Code-Context-5)
+> - **（六）Memory 记忆系统** ← 本文
+> - [（七）Task 任务与后台通知](Claude-Code-Context-7)
+> - [（八）Plan Mode 与用户确认](Claude-Code-Context-8)
+> - [（九）MCP 集成](Claude-Code-Context-9)
 
 ---
 
 ## 一句话总结
 
-Task = 客户端维护的**结构化待办列表**（非 Memory 文件）；模型通过 TaskCreate/Update 读写。后台 Bash / Agent 完成后，客户端把 **`<task-notification>`** 注入 tool_result，并强调「这不是用户输入」。
+Memory = 磁盘上的 Markdown 文件 + System Prompt 里的读写指令 + 每轮注入的 MEMORY.md 索引。没有专用 API，模型用标准的 Write/Read/Edit tool 自己操作文件。
 
 ---
 
-## 1. Task 工具族与 Memory 的边界
+## 1. Memory 不是"模型的记忆"
 
-| | Task（本篇） | Memory（[（五）](Claude-Code-Context-5)） |
-|--|-------------|-----------------------------------------------|
-| 存储 | 客户端内存 / 任务列表（trace 无路径） | `~/.claude/projects/.../memory/*.md` |
-| 工具 | TaskCreate / TaskUpdate / TaskList / TaskGet / TaskOutput / TaskStop | Write / Read / Edit |
-| 典型用途 | 当前会话多步工程 checklist | 跨会话偏好与项目知识 |
-| 注入 | 无独立索引块；靠软性 **Task 提醒** | MEMORY.md 每轮 system-reminder |
+Claude 模型本身**没有跨会话记忆**——每次新对话都是从零开始。Claude Code 的 Memory 系统是客户端的工程方案：
 
-（五）§7 已说明：「临时任务状态用 TaskCreate，不用 memory」。`session-2a7e379a` 同一会话里 **两者并存**——MEMORY.md 索引仍在 block 里，Turn 35 又批量 TaskCreate。
-
----
-
-## 2. 软性提醒：Consider TaskCreate
-
-（一）§4.4 已列 **Task 提醒**（`trace_231138` 中 199 次出现在 tool_result 末尾）。典型文案（trace 原文）：
-
-```text
-<system-reminder>
-The task tools haven't been used recently. If you're working on tasks that would
-benefit from tracking progress, consider using TaskCreate to add new tasks and
-TaskUpdate to update task status (set to in_progress when starting, completed when done).
-Also consider cleaning up the task list if it has become stale. Only use these if relevant
-to the current work. This is just a gentle reminder — not a requirement.
-</system-reminder>
+```
+┌────────────────────────────────────────────────────────────┐
+│                Memory = 三层组合                              │
+├──────────────────┬─────────────────────────────────────────┤
+│ 1. 指令层         │ System Prompt 中 12,833 字符的规则        │
+│                  │ (定义类型、格式、何时读写)                  │
+├──────────────────┼─────────────────────────────────────────┤
+│ 2. 索引层         │ MEMORY.md 内容注入到每轮 system-reminder  │
+│                  │ (模型每轮都能"看到"记忆索引)               │
+├──────────────────┼─────────────────────────────────────────┤
+│ 3. 存储层         │ ~/.claude/projects/<project>/memory/     │
+│                  │ (标准文件系统，Write/Read/Edit 操作)       │
+└──────────────────┴─────────────────────────────────────────┘
 ```
 
-特征：**追加在 Bash 等 tool_result 末尾**，不阻断工具结果；属于客户端 nudge，不是模型生成。
+---
+
+## 2. 存储结构
+
+### 目录布局
+
+```
+~/.claude/projects/-Users-youngcan-stock-Wyckoff-Analysis/memory/
+├── MEMORY.md                          ← 索引文件（每轮注入到 context）
+├── user_goal.md                       ← user 类型
+├── feedback_code_style.md             ← feedback 类型
+├── feedback_web_strategy.md
+├── feedback_strategy_principles.md
+├── project_react_migration.md         ← project 类型
+├── project_data_isolation.md
+├── project_reactmind_learnings.md
+├── project_branch_strategy.md
+└── reference_strategy_decay.md        ← reference 类型
+```
+
+### MEMORY.md 索引文件
+
+```markdown
+- [User goal](user_goal.md) — 通过迭代 Wyckoff Agent 来掌握 Agent 开发能力
+- [Feedback: code style](feedback_code_style.md) — 代码不要死代码，注释只留终态，代码量简洁
+- [Feedback: web strategy](feedback_web_strategy.md) — Web 端不增加页面，新功能都放在 Agent 里
+- [Project: React migration](project_react_migration.md) — Streamlit 将迁移到 React，CLI-first 迭代策略
+- [Project: data isolation](project_data_isolation.md) — 路线A：信号共享，持仓/配置按用户隔离
+- [Project: ReactMind learnings](project_reactmind_learnings.md) — 从公司 1024 Agent 提炼的 8 条改进方向
+- [Feedback: strategy principles](feedback_strategy_principles.md) — 风控靠代码不靠LLM，改动先回测后上线
+- [Ref: strategy decay](reference_strategy_decay.md) — 策略衰减三机制 + 对抗衰减的工业化迭代体系
+- [Project: branch strategy](project_branch_strategy.md) — main=策略本地代码, feature/api=策略走API
+```
+
+每行 < 150 字符，上限 200 行（超出被截断）。只有索引被注入 context，完整内容需要模型主动 Read。
+
+### 单条 Memory 文件格式
+
+```markdown
+---
+name: project-branch-strategy
+description: main vs feature/api 分支区别：策略本地代码 vs API调用，其余一致需同步
+metadata:
+  type: project
+---
+
+`main` 分支的策略逻辑是本地代码实现；`feature/api` 分支的策略逻辑通过调用 WyckoffStrategyAPI 实现。
+
+除策略实现方式外，两个分支的所有其他改动（web UI、CLI、工具、基础设施）必须保持一致。
+
+**Why:** 策略代码是私有的，不能公开发布。API 方式隔离了策略实现。
+
+**How to apply:** 任何非策略相关的 commit 都需要同步到两个分支。
+```
 
 ---
 
-## 3. TaskCreate / TaskUpdate 运行时形态
+## 3. 四种 Memory 类型
 
-### 3.1 批量创建（`session-2a7e379a` Turn 35）
+System Prompt 中定义了 4 种 memory 类型，每种有明确的触发条件和格式要求：
 
-一次响应可并行多个 TaskCreate（5 个 tool_use）：
+| 类型 | 用途 | 触发时机 | 格式 |
+|------|------|----------|------|
+| `user` | 用户角色、目标、知识背景 | 了解到用户是谁 | 事实描述 |
+| `feedback` | 用户对工作方式的纠正或确认 | "不要这样做" / "对，就这样" | 规则 + Why + How to apply |
+| `project` | 项目动态（谁在做什么、截止日期） | 了解到项目上下文 | 事实 + Why + How to apply |
+| `reference` | 外部系统的指针 | 了解到外部资源位置 | 资源描述 + 何时查看 |
 
-![Turn 35 批量 TaskCreate](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-taskcreate-batch.png)
+### 各类型详细规则
+
+**user（用户画像）**
+
+| 字段 | 内容 |
+|------|------|
+| 触发 | 了解到用户的角色、目标、职责、知识背景 |
+| 用途 | 让未来对话针对用户经验水平调整（高级工程师 vs 初学者） |
+| body 格式 | 事实描述（无固定结构） |
+
+**feedback（行为纠正与确认）**
+
+| 字段 | 内容 |
+|------|------|
+| 触发 | 用户纠正（"不要这样做"）**或确认**（"对，就这样"、接受非常规选择） |
+| 用途 | 避免重复犯错，同时保留已验证的成功路径 |
+| body 格式 | 规则 → `**Why:**`（原因）→ `**How to apply:**`（适用场景） |
+
+关键设计：**同时记录失败和成功**。System prompt 原文："Record from failure AND success: if you only save corrections, you will avoid past mistakes but drift away from approaches the user has already validated, and may grow overly cautious."
+
+**project（项目动态）**
+
+| 字段 | 内容 |
+|------|------|
+| 触发 | 了解到谁在做什么、为什么做、截止日期 |
+| 用途 | 理解请求背后的约束和动机 |
+| body 格式 | 事实/决定 → `**Why:**` → `**How to apply:**` |
+
+关键规则：**相对日期必须转为绝对日期**。System prompt 原文："Always convert relative dates in user messages to absolute dates when saving (e.g., 'Thursday' → '2026-03-05'), so the memory remains interpretable after time passes."
+
+**reference（外部指针）**
+
+| 字段 | 内容 |
+|------|------|
+| 触发 | 了解到外部系统中资源的位置和用途 |
+| 用途 | 用户引用外部系统时知道去哪找信息 |
+| body 格式 | 资源描述 + 何时查看 |
+
+### 跨记忆链接机制
+
+Memory body 中可以用 `[[name]]` 引用其他 memory 的 slug：
+
+```markdown
+策略代码不能公开；API 方式隔离了实现。详见 [[feedback_strategy_principles]]。
+```
+
+System prompt 原文："Link related memories with `[[their-name]]`… a `[[name]]` that doesn't match an existing memory yet is fine; it marks something worth writing later, not an error."
+
+### 触发示例（System Prompt 原文）
+
+```
+user: I've been writing Go for ten years but this is my first time touching the React side
+assistant: [saves user memory: deep Go expertise, new to React — frame frontend in backend analogues]
+
+user: don't mock the database in these tests — we got burned last quarter
+assistant: [saves feedback memory: integration tests must hit real DB. Why: mock/prod divergence]
+
+user: yeah the single bundled PR was the right call here
+assistant: [saves feedback memory: for refactors, user prefers one bundled PR. Confirmed approach — not a correction]
+
+user: we're freezing all non-critical merges after Thursday — mobile team cutting release
+assistant: [saves project memory: merge freeze begins 2026-03-05. Flag non-critical PRs after that date]
+```
+
+### 禁止存储的内容
+
+- 代码模式、架构、文件路径（从代码直接读取）
+- Git 历史（`git log` / `git blame` 是权威来源）
+- 调试方案（修复已在代码中）
+- CLAUDE.md 中已记录的内容
+- 临时任务状态（用 TaskCreate，不用 memory）
+
+即使用户明确说"记住这个"，如果内容属于上述类别，模型应该追问"这里面什么是真正意外的？"——只保留非显而易见的部分。
+
+### 验证规则（推荐前先确认）
+
+Memory 可能已过时。System prompt 要求模型在基于 memory 给建议前：
+
+- 如果 memory 提到文件路径 → 先确认文件存在
+- 如果 memory 提到函数/flag → 先 grep 确认
+- "The memory says X exists" ≠ "X exists now"
+- 总结 repo 状态的 memory 是时间冻结的快照 → 优先用 `git log` 查当前状态
+
+---
+
+## 4. 运行时注入机制
+
+### 4.1 指令注入（System Prompt）
+
+Memory 的操作规则写在 System Prompt 的 `# auto memory` 段（约 12,833 字符），模型每次生成响应时都会遵从这些规则。以下是从真实的本地 API trace 中提取的指令核心结构和说明：
+
+#### 4.1.1 核心指令原文与规则定义
+
+##### A. 本地持久化路径声明
+系统会在 `# auto memory` 章节的第一句明确告知模型其本地持久化目录（路径依据当前工作目录 Slug 动态替换）：
+> "You have a persistent, file-based memory system at `/Users/youngcan/.claude/projects/-Users-youngcan-claude-tap/memory/`. This directory already exists — write to it directly with the Write tool (do not run mkdir or check for its existence)."
+> *(注：模型无需在写入前进行 `mkdir`，而是直接调用 `Write` 工具)*
+
+##### B. 四种记忆类型的 Prompt Schema 定义
+System Prompt 中使用 `<types><type>...</type></types>` 结构精确定义了 `user`、`feedback`、`project`、`reference` 4 种记忆类型，各类型的 `<description>`、`<when_to_save>` 和 `<how_to_use>` 定义规范如下：
+*   **`user`**：记录用户的角色、目标、职责和已有知识，以便针对不同经验背景的用户提供合适程度的解答。
+*   **`feedback`**：用户对工作方式的改进指导（包括纠错和肯定路径）。*特别强调双向记录机制（"Record from failure AND success"）：如果只存纠错，模型会变得过度谨慎并偏离已被验证的路径。* 其正文要求带 `Why:` 和 `How to apply:`。
+*   **`project`**：进行中的项目细节、业务目标、待修缺陷或事件。*特别规则：必须将相对日期（如 "Thursday"）转换为绝对日期（如 "2026-03-05"）进行落盘，确保记忆持久可读。*
+*   **`reference`**：指向外部系统（如 Linear、Slack 频道、Grafana 仪表盘）的指针信息。
+
+##### C. 显式排除清单（What NOT to save）
+Prompt 明确要求，**即使客户主动要求保存**，以下内容也禁止存入记忆系统：
+*   代码模式、约定、架构、文件路径或项目结构（应动态读取项目现状）。
+*   Git 历史、最近修改（`git log` / `git blame` 是唯一权威源）。
+*   调试方案和修复细节（修改已入码库，上下文已在 commit 里）。
+*   任何已经在 `CLAUDE.md` 中记录的内容。
+*   临时任务状态和当前会话工作细节（应使用 Task 规划，而不是 Memory）。
+
+##### D. 写入与索引更新的“两步走”协议
+*   **Step 1**：将记忆写入其独立 MD 文件（如 `feedback_testing.md`），使用 Frontmatter 声明 `name`、`description` 和 `metadata.type`。在正文中通过双括号 `[[memory-slug]]` 链接相关记忆。
+*   **Step 2**：在 `MEMORY.md` 索引中追加一行单行指针记录（每行建议限制在 150 字符以内，最多保留 200 行以防截断），不要在索引里直接写记忆正文。
+
+##### E. 建议推荐前的现场验证规则（Before recommending from memory）
+记忆随时间可能变质。模型在从记忆中提出建议前，被强制要求在代码库中进行实地检索（Read 确认文件是否存在，Grep 确认函数/Flag 是否仍存在）：
+> "The memory says X exists" is not the same as "X exists now." (记忆中记录的存在不等于当下实际存在)
+
+
+### 4.2 索引注入（system-reminder）
+
+MEMORY.md 的内容在**每轮请求**中被注入到 `<system-reminder>` block 里，与 CLAUDE.md 和 currentDate 拼接在一起：
 
 ```json
 {
-  "name": "TaskCreate",
-  "input": {
-    "subject": "Create core/intraday_analysis.py module",
-    "description": "New module with IntradayProfile dataclass...",
-    "activeForm": "Creating intraday analysis module"
-  }
+  "type": "text",
+  "text": "<system-reminder>\nAs you answer the user's questions, you can use the following context:\n# claudeMd\n...\nContents of CLAUDE.md:\n...\n\nContents of /...memory/MEMORY.md (user's auto-memory, persists across conversations):\n\n- [User goal](user_goal.md) — ...\n- [Feedback: code style](feedback_code_style.md) — ...\n\n# currentDate\nToday's date is 2026/05/20.\n</system-reminder>"
 }
 ```
 
-字段（本次 trace 观察到）：
+注入位置：首条 user 消息的 `<system-reminder>` block（与 claudeMd 共享同一个 block）。
 
-| 字段 | 作用 |
-|------|------|
-| `subject` | 短标题 |
-| `description` | 详细说明 |
-| `activeForm` | 进行中状态的展示文案（可选） |
+**关键细节**：
 
-### 3.2 状态流转（`session-2a7e379a` Turn 36–99）
+- 只注入 MEMORY.md 索引（每行 ~80 字符），不注入完整 memory 文件内容
+- 模型看到索引后可以用 Read tool 按需读取某条 memory 的完整内容
+- 索引标注了 `"user's auto-memory, persists across conversations"` 帮模型理解语义
 
-典型模式：
+### 4.3 注入位置图解
 
 ```
-TaskCreate (pending)
-  → TaskUpdate { "taskId": "1", "status": "in_progress" }
-  → … 执行 Read/Edit/Bash …
-  → TaskUpdate { "taskId": "1", "status": "completed" }
+system-reminder block 结构：
+
+┌─────────────────────────────────────────┐
+│ # claudeMd                               │
+│ Contents of CLAUDE.md:                    │
+│   [项目指令全文]                           │
+│                                           │
+│ Contents of MEMORY.md (auto-memory):      │  ← Memory 索引在这里
+│   - [User goal] — ...                     │
+│   - [Feedback: code style] — ...          │
+│   - ...                                   │
+│                                           │
+│ # currentDate                             │
+│ Today's date is 2026/05/20.              │
+└─────────────────────────────────────────┘
 ```
 
-终端 checklist 把三种状态映射为 `□` pending、`■` in_progress（顶行加粗 + 耗时/token）、`✓` completed（删除线）。顶行文案对应 TaskUpdate 的 `activeForm` 或当前进行中任务的 subject：
+---
 
-![Task 执行中 — TUI checklist 显示 pending / in_progress / completed](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-task-checklist-tui.png)
+## 5. 写入流程实例（从 trace 观察）
 
-`trace_222031` Turn 103–195 对 11 个 task 重复类似流程（含 ruff 修复、TrendPB bug、Streamlit 标签等）。
+### 5.1 Wyckoff：分支策略（`trace_172109` Turn 521–523）
 
-### 3.3 TaskOutput（`trace_222031` Turn 9）
+用户输入：
+> "main分支和feature/api的区别就是一个策略是本地代码另一个策略是通过调用api实现的 别的都要一致"
 
-拉取**后台任务**输出（与 Task 列表不同，针对 task_id）：
+模型判断这条信息具备跨会话价值，自主触发 memory 保存：
+
+| Turn | 操作 | 内容 |
+|------|------|------|
+| 521 | `Write` | 创建 `memory/project_branch_strategy.md`（frontmatter + 正文） |
+| 521 | 回复用户 | "已同步。我把这个理解记下来。" |
+| 522 | `Read` | 读取现有 `MEMORY.md` 确认索引当前状态 |
+| 523 | `Edit` | 在 MEMORY.md 末尾追加一行新条目 |
+
+**模型的输出文本**只有一句 "已同步。我把这个理解记下来。"——存储操作对用户几乎透明。
+
+#### 写入后的效果
+
+从 Turn 524 开始，每轮请求的 system-reminder 中都会包含新增的这行：
+
+```
+- [Project: branch strategy](project_branch_strategy.md) — main=策略本地代码, feature/api=策略走API，其余同步
+```
+
+下次新会话开始时，模型看到这行索引就"知道"这个项目有双分支策略，无需用户重复解释。
+
+### 5.2 claude-tap：低优先级待办（会话 `07e6c1e4`，2026-05-27）
+
+写 wiki 系列（刚改完 [（二）§4](Claude-Code-Context-2) Sonnet 调度数据）时，用户顺手记一条 **Wyckoff 侧**的低优先级改进——当前 cwd 是 `claude-tap`，memory 因此落在 **claude-tap 项目目录**，而非 Wyckoff 仓库：
+
+![低优先级备注触发 project memory 保存](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-memory-save.png)
+
+TUI 底部 **`Recalled 1 memory, wrote 2 memories`** 是客户端汇总行（ctrl+o 可展开），**不会**作为字面字符串出现在 API `messages` 里；对应的后端操作仍是标准 `Write`。
+
+**时序**（Claude 本地 JSONL，非 claude-tap 代理 trace）：
+
+| 步骤 | 事件 | 说明 |
+|------|------|------|
+| 1 | `subtype: away_summary` Recap | 客户端注入离开摘要："Writing a multi-part Claude Code mechanism analysis series…" |
+| 2 | 用户输入 | 「低优先级：mcp_server.py 里如果 30m 拉取失败… funnel 侧已有降级保护」 |
+| 3 | 模型 thinking | 判定为 **project** 类型、跨会话值得保留（含优先级理由） |
+| 4 | 回复 | 「记下了。保存为 project memory 以便后续处理。」 |
+| 5 | `Read` MEMORY.md | **文件不存在**（该项目 memory 目录首次使用） |
+| 6 | `Write` MEMORY.md | 创建索引（1 行） |
+| 7 | `Write` project_mcp-30m-degradation.md | 创建正文 + frontmatter（含 `originSessionId`） |
+| 8 | 回复 | 「已记录。后续有空时可以在 mcp_server.py 里给 30m fetch 加 try/except 降级。」 |
+
+落盘路径（注意 **项目 slug 随 cwd**）：
+
+```
+~/.claude/projects/-Users-youngcan-claude-tap/memory/
+├── MEMORY.md
+└── project_mcp-30m-degradation.md
+```
+
+正文摘录：
+
+```markdown
+mcp_server.py 中如果 30m 数据拉取失败，当前整个工具会失败。应改为 30m 失败时仍用 60m 单独分析。
+
+**Why:** funnel 侧已有降级保护，但 mcp_server 的工具调用入口缺少同样的容错。主任务（funnel）没这个风险，所以优先级低。
+
+**How to apply:** 低优先级改进。实现时在 30m fetch 加 try/except，失败时 log warning 并只传 60m 数据给分析逻辑。
+```
+
+**与 §5.1 的差异**：
+
+| | Wyckoff 分支策略 | claude-tap 30m 降级 |
+|--|-----------------|---------------------|
+| MEMORY.md 已存在 | ✓ | ✗（Read 报错后 Write 新建） |
+| 索引更新方式 | `Edit` 追加 | `Write` 整文件创建 |
+| 内容所属代码库 | 与 cwd 一致（Wyckoff） | **内容与 cwd 不一致**（记的是 Wyckoff 的 mcp_server，但文件在 claude-tap 项目 memory 下） |
+| 用户是否显式说「保存」 | 否 | 否（仅标注「低优先级」） |
+
+后一条说明：Memory 路径绑定 **Claude Code 项目**（`~/.claude/projects/-{cwd-with-dashes}/`），不绑定 git remote；在 A 仓库会话里备注 B 仓库的技术债，会进 A 的 memory 目录。
+
+---
+
+## 6. 读取流程
+
+Memory 的读取分两级：
+
+### 被动读取（每轮自动）
+
+MEMORY.md 索引随 system-reminder 自动注入——模型**每轮都能看到所有 memory 的标题和一句话描述**。
+
+### 主动读取（按需）
+
+当模型判断某条 memory 的完整内容与当前任务相关时，使用 Read tool 读取：
 
 ```json
-{
-  "name": "TaskOutput",
-  "input": {
-    "task_id": "b598cpdo8",
-    "block": true,
-    "timeout": 120000
-  }
-}
+{ "type": "tool_use", "name": "Read", "input": { "file_path": "~/.claude/projects/.../memory/feedback_code_style.md" } }
 ```
 
-同轮两个 TaskOutput 并行，对应两个后台 task。
+System Prompt 要求：
+> Before recommending from memory... If the memory names a file path: check the file exists. If the memory names a function or flag: grep for it.
+
+即：记忆可能过时，推荐前必须验证。
 
 ---
 
-## 4. task-notification：后台完成通知
+## 7. 设计洞察
 
-![TaskOutput 工具描述中的 task-notification 说明](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-task-notification.png)
+### 为什么不用数据库？
 
-### 4.1 触发场景
+文件系统 = 最简单的持久化 + 模型已有 Read/Write/Edit tool = 零额外开发成本。Memory 目录就是一个迷你 wiki，用现成工具操作。
 
-`trace_200510` Turn 51：Opus 调用 Bash 且 `run_in_background: true`（描述：`Run baseline backtest before code changes`）。任务完成后，客户端在**后续某轮** user 侧 tool_result 注入通知。
+### 为什么只注入索引不注入全文？
 
-### 4.2 XML 结构（`trace_222031` 原文）
+- 9 条 memory 的索引 ≈ 700 字符
+- 9 条 memory 的全文 ≈ 5,000+ 字符
+- 索引足够让模型判断"要不要深入看"，按需 Read 节省 token
 
-```text
-[SYSTEM NOTIFICATION - NOT USER INPUT]
-This is an automated background-task event, NOT a message from the user.
-Do NOT interpret this as user acknowledgement, confirmation, or response to any pending question.
+### 为什么模型"自主"保存而不需要用户命令？
 
-<system-reminder>
-<task-notification>
-<task-id>b6ib60gr2</task-id>
-<tool-use-id>toolu_bdrk_01BAi3U7i73DkFPhsuAvWNc7</tool-use-id>
-<output-file>/private/tmp/claude-501/.../tasks/b6ib60gr2.output</output-file>
-<status>completed</status>
-<summary>Background command "Run baseline backtest before code changes" completed (exit code 0)</summary>
-</task-notification>
-</system-reminder>
+System Prompt 中定义了 `when_to_save` 触发条件。模型在每轮处理用户输入时，会同时判断"这句话是否包含值得跨会话保留的信息"——如果是，就主动 Write。
+
+从 trace 看到的真实触发：用户说了分支策略的规则，模型判断这是 `project` 类型（"learn who is doing what, why"），于是自主保存。
+
+### 写入记忆或 MEMORY.md 变更会破坏当前会话的 Prompt Cache 吗？
+
+**不会**。这得益于 Claude Code 内存状态与磁盘状态隔离的工程设计：
+
+1.  **会话内消息不可变**：当模型在会话中调用工具更新磁盘上的记忆文件和 `MEMORY.md` 索引时，**当前会话内存中的 `messages[0]`（API 历史记录）不会被同步修改**。它依然保持会话启动时的快照状态。
+2.  **长对话缓存命中**：因为 `messages[0]` 字节一致，API 匹配前缀哈希时的缓存匹配（KV Cache）完全不会受到磁盘文件写入的干扰。
+3.  **冷启动延迟加载**：更新后的 `MEMORY.md` 仅在**开启下一个全新会话**（例如重新运行 `claude`）时才会被重新读取并注入。由于新会话没有先前的对话历史，这属于正常的冷启动，不会破坏已有的消息缓存。而静态的 System Prompt 和 Tools 定义（Layer 1 ~ 3）则依然可以被全局缓存命中。
+
+通过这种“当前会话保持快照、新会话延迟重载”的策略，Claude Code 完美平衡了记忆落盘与长对话下 Prompt Cache 极高命中率的性能要求。
+
+### Memory vs CLAUDE.md vs Context Compaction Summary
+
+```
+┌──────────────────┬──────────────┬────────────────┬─────────────────┐
+│                  │ Memory       │ CLAUDE.md      │ Compaction Sum  │
+├──────────────────┼──────────────┼────────────────┼─────────────────┤
+│ 持久性           │ 跨会话永久    │ 跨会话永久      │ 仅当前会话       │
+│ 写入者           │ 模型自主      │ 用户/模型       │ 压缩 API 自动   │
+│ 注入方式         │ 索引每轮注入  │ 全文每轮注入    │ 替换 messages    │
+│ 内容类型         │ 用户画像/偏好 │ 项目规则/指令   │ 对话全量摘要     │
+│ 体积            │ 索引 ~700 ch  │ 全文 ~1-3 KB   │ ~8 KB            │
+│ 可被模型修改     │ ✓（Write）    │ ✓（Edit）      │ ✗（只读）        │
+└──────────────────┴──────────────┴────────────────┴─────────────────┘
 ```
 
-| 字段 | 含义 |
+---
+
+## 8. 数据速查
+
+| 指标 | 数值 |
 |------|------|
-| `task-id` | 后台任务 ID |
-| `tool-use-id` | 触发后台的 Bash tool_use id |
-| `output-file` | stdout/stderr 落盘路径 |
-| `status` | `completed` 等 |
-| `summary` | 一行人类可读摘要 |
-
-双重包裹：`[SYSTEM NOTIFICATION - NOT USER INPUT]` + `<system-reminder>`，防止模型把系统事件当作用户回复（（一）§4.4 后台任务通知截图同型）。
-
-### 4.3 与 Agent 子任务的区别
-
-TaskOutput 工具 description（trace 内嵌文案）指出：
-
-- **bash 后台任务**：优先 Read `output-file`
-- **local_agent 任务**：直接用 Agent tool_result，**不要** Read `.output`（ symlink 到完整 JSONL 子会话，会撑爆 context）
-
-详见 [（九）Agent 子代理](Claude-Code-Context-9)。
+| Memory 指令在 System Prompt 中的长度 | 12,833 chars |
+| Memory 指令在 System Prompt 中的位置 | block[2]（主指令块末尾，`# auto memory` 段） |
+| MEMORY.md 索引注入位置 | system-reminder block（与 claudeMd 同一 block） |
+| 索引每行长度上限 | ~150 chars |
+| 索引最大行数 | 200 行（截断） |
+| Memory 类型数量 | 4（user / feedback / project / reference） |
+| 本次 trace 中的 memory 操作次数 | Wyckoff 3 次（Write + Read + Edit）；claude-tap 首次 2×Write + 1×Read |
+| TUI「Recalled / wrote N memories」 | 客户端汇总，不在 API messages 中 |
+| Memory 目录与 cwd 关系 | 路径 slug 来自当前工作目录，内容可涉及其他仓库 |
+| 操作所用工具 | 标准 Write / Read / Edit（无专用 Memory tool） |
+| Memory 目录路径模式 | `~/.claude/projects/-{path-with-dashes}/memory/` |
 
 ---
 
-## 5. 数据速查
-
-| 指标 | trace_222031 | session-2a7e379a | trace_231138 |
-|------|-------------|-------------|-------------|
-| TaskCreate（tool_use） | 11+ | 5 | 0 |
-| TaskUpdate | 17 | 10 | 0 |
-| TaskOutput | 2（T9） | 0 | 0 |
-| task-notification 字符串 | 927 处 | 82 处 | 27 处 |
-| Task 软性提醒 | 有 | 有 | 有（199 次量级） |
-
----
-
-## 6. 可观测事实 vs 推断
+## 9. 可观测事实 vs 推断
 
 | 结论 | 来源 | 可信度 |
 |------|------|--------|
-| TaskCreate/Update 为真实 tool_use | 222031、session-2a7e379a | ✅ 确定 |
-| Task 提醒追加在 tool_result 末尾 | 231138 | ✅ 确定 |
-| task-notification XML 字段结构 | 222031 | ✅ 确定 |
-| `[SYSTEM NOTIFICATION]` 防误认用户输入 | 222031 | ✅ 确定 |
-| Task 列表在客户端的持久化格式 | trace 未暴露 | ❓ 未知 |
-| taskId 分配规则 | 仅见 `"1"`…`"11"` 字符串 | ⚠️ 部分可见 |
+| System Prompt 含 12,833 chars 的 memory 操作指令 | trace system block[2] | ✅ 确定 |
+| MEMORY.md 索引注入到 system-reminder（与 claudeMd 合并） | trace messages 解析 | ✅ 确定 |
+| 模型用标准 Write/Read/Edit 操作 memory 文件 | Turn 521–523 tool_use | ✅ 确定 |
+| 写入为三步：Write 内容 → Read 索引 → Edit 追加 | trace_172109 时序 | ✅ 确定 |
+| 首次 memory：Read 失败 → Write 索引 + Write 正文 | 07e6c1e4 JSONL | ✅ 确定 |
+| 「低优先级」备注仍可触发 project memory | 07e6c1e4 用户原文 | ✅ 确定 |
+| Memory 路径随 cwd 项目 slug，非 git remote | claude-tap memory 存 Wyckoff 备注 | ✅ 确定 |
+| TUI Recalled/wrote 计数为客户端 UI | 无 API 字面量 | ✅ 确定 |
+| 模型自主判断保存时机（无用户命令） | Turn 521 用户原文 vs 模型行为 | ✅ 确定 |
+| 只有索引被自动注入，全文需主动 Read | trace 中 system-reminder 内容 | ✅ 确定 |
+| Memory 文件热更新（写入后下一轮即可见） | 指令文本 + Turn 524 推断 | ⚠️ 高置信推断 |
 
 ---
 
 ## 上一篇 / 下一篇 / 系列索引
 
-- [（五）Memory 记忆系统](Claude-Code-Context-5)
-- [（七）Plan Mode 与用户确认](Claude-Code-Context-7)
+- [（五）Agent 子代理](Claude-Code-Context-5)
+- [（七）Task 任务与后台通知](Claude-Code-Context-7)
 - [系列索引](Claude-Code-Context-Index)
