@@ -141,6 +141,12 @@ MEMORY.md：告诉模型已经有哪些记忆
 }
 ```
 
+下面是同一条请求在 Viewer 的真实 Messages 画面。截图裁掉了私人 `CLAUDE.md`，并遮蔽本机路径与真实 Memory 条目；保留下来的消息层级、标签、日期和用户输入均来自日志原文。
+
+![Claude Code 2.1.247 的 user system-reminder 中实际包含 Memory 索引](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch6-memory-request-user-reminder.png)
+
+把这段请求抽成结构图后，两个 text block 的关系如下：
+
 ![Claude Code 2.1.247 中 Memory 索引的请求位置](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch6-memory-request-2.1.247.svg)
 
 `<system-reminder>` 只是 text block 内部的标签。从 Messages API 结构看，承载它的整条消息仍然是 `role: "user"`。
@@ -153,6 +159,10 @@ MEMORY.md：告诉模型已经有哪些记忆
 |------|------------------|
 | 首条 `role: "user"` 内的 `<system-reminder>` | `CLAUDE.md`、`MEMORY.md` 索引、`currentDate` |
 | `messages` 中独立的 `role: "system"` | 当前可用 Agent 类型列表 |
+
+下图来自这条真实请求的 Full JSON 视图。为了让两条 message 同屏，只保留了 `path`、`User-Agent`、`model` 和 `messages` 等相关字段，长文本已脱敏或省略；`messages` 的数组顺序与两个 `role` 保持日志原值。
+
+![Claude Code 2.1.247 同一请求中的 user 与 system 两条消息](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch6-memory-request-raw-roles.png)
 
 第四章观测到的 Skill 列表也已经使用中途 `role: "system"`。因此，新增 system role 是一条可供动态通告使用的协议通道，不是把所有启动 reminder 一刀切替换掉。
 
