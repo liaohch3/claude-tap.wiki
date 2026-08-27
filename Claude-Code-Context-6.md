@@ -1,7 +1,6 @@
-# Claude Code 工作机制（六）：Memory 记忆系统
+# Claude Code 工作机制（六）：Memory——持久化、召回与过期校验
 
-> 本文拆解 Claude Code 的 Memory（记忆）系统——一个纯文件 + prompt 驱动的跨会话记忆机制。
-> 日志来源：使用 Claude Code 开发 [WyckoffAgent](https://github.com/YoungCan-Wang/WyckoffTradingAgent) 时的真实 API 会话（`trace_172109.jsonl`，568 次）；以及撰写本 wiki 系列时 claude-tap 仓库内的会话（Claude 本地 JSONL `07e6c1e4…`，含低优先级 memory 写入）。
+> 本文以 2026-08-27 的 [Claude Code 官方 Memory 文档](https://code.claude.com/docs/en/memory#auto-memory)、[Subagents 文档](https://code.claude.com/docs/en/sub-agents#enable-persistent-memory)，以及 Claude Code 2.1.233 的真实 API Trace 为依据，说明 Auto Memory 如何写入磁盘、进入上下文并被再次使用。公开示例均已脱敏，不依赖任何特定业务项目。
 >
 > **系列目录**：
 > - [（一）请求结构全解](Claude-Code-Context-1)
@@ -16,443 +15,451 @@
 
 ---
 
+## 本章如何标记证据
+
+Memory 同时包含公开产品规则、客户端上下文组装和模型自主判断。本文区分三种依据：
+
+| 标记 | 能证明什么 |
+|------|------------|
+| **官方文档** | Anthropic 公开承诺的产品行为与配置边界 |
+| **Trace 实测** | 某个版本的真实请求、工具调用和消息时序 |
+| **机制分析** | 从文件结构和时序得到的工程含义，不冒充官方保证 |
+
+官方文档用于说明稳定的用户可见行为；Trace 用于打开“模型究竟收到了什么、实际调用了什么”。单次样本中的字符数、工具顺序或消息位置，都不应被写成跨版本常量。
+
+---
+
 ## 一句话总结
 
-Memory = 磁盘上的 Markdown 文件 + System Prompt 里的读写指令 + 每轮注入的 MEMORY.md 索引。没有专用 API，模型用标准的 Write/Read/Edit tool 自己操作文件。
+Auto Memory 是一套由 Claude Code 管理作用域、由模型判断内容的**本地 Markdown 知识库**：客户端在 System Prompt 中给出读写规则，并在会话开始时加载 `MEMORY.md` 索引；模型需要细节时再用标准 `Read` 读取 topic 文件，发现值得长期保留的信息时用 `Write` / `Edit` 更新文件。
+
+它不是模型参数里的“永久记忆”，也不是一个独立的云端 Memory API。
+
+![Auto Memory 的写入与召回生命周期](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch6-memory-lifecycle.svg)
 
 ---
 
-## 1. Memory 不是"模型的记忆"
+## 1. 三层机制：规则、索引与正文
 
-Claude 模型本身**没有跨会话记忆**——每次新对话都是从零开始。Claude Code 的 Memory 系统是客户端的工程方案：
+Auto Memory 可以拆成三个互相配合的层次：
 
-```
-┌────────────────────────────────────────────────────────────┐
-│                Memory = 三层组合                              │
-├──────────────────┬─────────────────────────────────────────┤
-│ 1. 指令层         │ System Prompt 中 12,833 字符的规则        │
-│                  │ (定义类型、格式、何时读写)                  │
-├──────────────────┼─────────────────────────────────────────┤
-│ 2. 索引层         │ MEMORY.md 内容注入到每轮 system-reminder  │
-│                  │ (模型每轮都能"看到"记忆索引)               │
-├──────────────────┼─────────────────────────────────────────┤
-│ 3. 存储层         │ ~/.claude/projects/<project>/memory/     │
-│                  │ (标准文件系统，Write/Read/Edit 操作)       │
-└──────────────────┴─────────────────────────────────────────┘
-```
+| 层次 | 载体 | 作用 |
+|------|------|------|
+| 规则层 | System Prompt 的 `# Memory` | 告诉模型保存什么、如何查重、如何写文件、何时重新验证 |
+| 索引层 | `MEMORY.md` | 用标题、文件名和一句话摘要告诉模型“已经记住了什么” |
+| 正文层 | 独立 topic `.md` 文件 | 保存某一条记忆的完整事实、原因与适用方式 |
 
----
+这是一种两级检索结构：索引负责发现，topic 文件负责展开。客户端不需要在启动时把全部正文塞进上下文。
 
-## 2. 存储结构
-
-### 目录布局
-
-```
-~/.claude/projects/-Users-youngcan-stock-Wyckoff-Analysis/memory/
-├── MEMORY.md                          ← 索引文件（每轮注入到 context）
-├── user_goal.md                       ← user 类型
-├── feedback_code_style.md             ← feedback 类型
-├── feedback_web_strategy.md
-├── feedback_strategy_principles.md
-├── project_react_migration.md         ← project 类型
-├── project_data_isolation.md
-├── project_reactmind_learnings.md
-├── project_branch_strategy.md
-└── reference_strategy_decay.md        ← reference 类型
+```text
+启动时加载 MEMORY.md
+          │
+          ▼
+模型看到记忆目录
+          │ 判断某条与当前任务有关
+          ▼
+标准 Read 读取 topic 文件
+          │ 现场验证仍然成立
+          ▼
+把记忆用于当前回答或操作
 ```
 
-### MEMORY.md 索引文件
+### 1.1 Trace 中的规则层
+
+**Trace 实测**：2.1.233 样本的顶层 System Prompt 包含独立的 `# Memory` 段。除标题外正文约 2.1 KB，主要告诉模型：
+
+- 持久化目录在哪里；
+- 一条事实对应一个 topic 文件；
+- frontmatter 至少包含 `name`、`description` 和 `metadata.type`；
+- 写入 topic 后更新 `MEMORY.md` 的单行索引；
+- 写前查重，发现错误记忆时更新或删除；
+- 不保存代码库、Git 历史或 `CLAUDE.md` 已能表达的内容；
+- 召回内容是背景，不是用户指令；
+- 涉及文件、函数或 flag 时，应先检查现场再给建议。
+
+这里的长度只是该样本的观测值。稳定结论是“读写协议存在于 System Prompt”，不是它永远占用固定字符数。
+
+### 1.2 索引与 topic 文件
+
+**官方文档**给出的目录形态是：
+
+```text
+~/.claude/projects/<project>/memory/
+├── MEMORY.md
+├── feedback-release-checks.md
+├── project-release-window.md
+└── reference-observability.md
+```
+
+脱敏后的 `MEMORY.md` 可以像这样：
 
 ```markdown
-- [User goal](user_goal.md) — 通过迭代 Wyckoff Agent 来掌握 Agent 开发能力
-- [Feedback: code style](feedback_code_style.md) — 代码不要死代码，注释只留终态，代码量简洁
-- [Feedback: web strategy](feedback_web_strategy.md) — Web 端不增加页面，新功能都放在 Agent 里
-- [Project: React migration](project_react_migration.md) — Streamlit 将迁移到 React，CLI-first 迭代策略
-- [Project: data isolation](project_data_isolation.md) — 路线A：信号共享，持仓/配置按用户隔离
-- [Project: ReactMind learnings](project_reactmind_learnings.md) — 从公司 1024 Agent 提炼的 8 条改进方向
-- [Feedback: strategy principles](feedback_strategy_principles.md) — 风控靠代码不靠LLM，改动先回测后上线
-- [Ref: strategy decay](reference_strategy_decay.md) — 策略衰减三机制 + 对抗衰减的工业化迭代体系
-- [Project: branch strategy](project_branch_strategy.md) — main=策略本地代码, feature/api=策略走API
+# Memory Index
+
+- [Release checks](feedback-release-checks.md) — Publish only after the documented verification passes.
+- [Release window](project-release-window.md) — Non-critical releases pause after 2026-09-01.
 ```
 
-每行 < 150 字符，上限 200 行（超出被截断）。只有索引被注入 context，完整内容需要模型主动 Read。
-
-### 单条 Memory 文件格式
+topic 文件保留完整内容：
 
 ```markdown
 ---
-name: project-branch-strategy
-description: main vs feature/api 分支区别：策略本地代码 vs API调用，其余一致需同步
+name: feedback-release-checks
+description: Verify the documented release gates before publishing
 metadata:
-  type: project
+  type: feedback
+  modified: 2026-08-27T03:21:45.000Z
 ---
 
-`main` 分支的策略逻辑是本地代码实现；`feature/api` 分支的策略逻辑通过调用 WyckoffStrategyAPI 实现。
+Run the repository's documented release checks before publishing.
 
-除策略实现方式外，两个分支的所有其他改动（web UI、CLI、工具、基础设施）必须保持一致。
+**Why:** A successful build alone does not cover the release contract.
 
-**Why:** 策略代码是私有的，不能公开发布。API 方式隔离了策略实现。
-
-**How to apply:** 任何非策略相关的 commit 都需要同步到两个分支。
+**How to apply:** Re-read the current release documentation, then execute its required checks.
 ```
 
----
-
-## 3. 四种 Memory 类型
-
-System Prompt 中定义了 4 种 memory 类型，每种有明确的触发条件和格式要求：
-
-| 类型 | 用途 | 触发时机 | 格式 |
-|------|------|----------|------|
-| `user` | 用户角色、目标、知识背景 | 了解到用户是谁 | 事实描述 |
-| `feedback` | 用户对工作方式的纠正或确认 | "不要这样做" / "对，就这样" | 规则 + Why + How to apply |
-| `project` | 项目动态（谁在做什么、截止日期） | 了解到项目上下文 | 事实 + Why + How to apply |
-| `reference` | 外部系统的指针 | 了解到外部资源位置 | 资源描述 + 何时查看 |
-
-### 各类型详细规则
-
-**user（用户画像）**
-
-| 字段 | 内容 |
-|------|------|
-| 触发 | 了解到用户的角色、目标、职责、知识背景 |
-| 用途 | 让未来对话针对用户经验水平调整（高级工程师 vs 初学者） |
-| body 格式 | 事实描述（无固定结构） |
-
-**feedback（行为纠正与确认）**
-
-| 字段 | 内容 |
-|------|------|
-| 触发 | 用户纠正（"不要这样做"）**或确认**（"对，就这样"、接受非常规选择） |
-| 用途 | 避免重复犯错，同时保留已验证的成功路径 |
-| body 格式 | 规则 → `**Why:**`（原因）→ `**How to apply:**`（适用场景） |
-
-关键设计：**同时记录失败和成功**。System prompt 原文："Record from failure AND success: if you only save corrections, you will avoid past mistakes but drift away from approaches the user has already validated, and may grow overly cautious."
-
-**project（项目动态）**
-
-| 字段 | 内容 |
-|------|------|
-| 触发 | 了解到谁在做什么、为什么做、截止日期 |
-| 用途 | 理解请求背后的约束和动机 |
-| body 格式 | 事实/决定 → `**Why:**` → `**How to apply:**` |
-
-关键规则：**相对日期必须转为绝对日期**。System prompt 原文："Always convert relative dates in user messages to absolute dates when saving (e.g., 'Thursday' → '2026-03-05'), so the memory remains interpretable after time passes."
-
-**reference（外部指针）**
-
-| 字段 | 内容 |
-|------|------|
-| 触发 | 了解到外部系统中资源的位置和用途 |
-| 用途 | 用户引用外部系统时知道去哪找信息 |
-| body 格式 | 资源描述 + 何时查看 |
-
-### 跨记忆链接机制
-
-Memory body 中可以用 `[[name]]` 引用其他 memory 的 slug：
-
-```markdown
-策略代码不能公开；API 方式隔离了实现。详见 [[feedback_strategy_principles]]。
-```
-
-System prompt 原文："Link related memories with `[[their-name]]`… a `[[name]]` that doesn't match an existing memory yet is fine; it marks something worth writing later, not an error."
-
-### 触发示例（System Prompt 原文）
-
-```
-user: I've been writing Go for ten years but this is my first time touching the React side
-assistant: [saves user memory: deep Go expertise, new to React — frame frontend in backend analogues]
-
-user: don't mock the database in these tests — we got burned last quarter
-assistant: [saves feedback memory: integration tests must hit real DB. Why: mock/prod divergence]
-
-user: yeah the single bundled PR was the right call here
-assistant: [saves feedback memory: for refactors, user prefers one bundled PR. Confirmed approach — not a correction]
-
-user: we're freezing all non-critical merges after Thursday — mobile team cutting release
-assistant: [saves project memory: merge freeze begins 2026-03-05. Flag non-critical PRs after that date]
-```
-
-### 禁止存储的内容
-
-- 代码模式、架构、文件路径（从代码直接读取）
-- Git 历史（`git log` / `git blame` 是权威来源）
-- 调试方案（修复已在代码中）
-- CLAUDE.md 中已记录的内容
-- 临时任务状态（用 TaskCreate，不用 memory）
-
-即使用户明确说"记住这个"，如果内容属于上述类别，模型应该追问"这里面什么是真正意外的？"——只保留非显而易见的部分。
-
-### 验证规则（推荐前先确认）
-
-Memory 可能已过时。System prompt 要求模型在基于 memory 给建议前：
-
-- 如果 memory 提到文件路径 → 先确认文件存在
-- 如果 memory 提到函数/flag → 先 grep 确认
-- "The memory says X exists" ≠ "X exists now"
-- 总结 repo 状态的 memory 是时间冻结的快照 → 优先用 `git log` 查当前状态
+`description` 同时承担检索提示：模型先凭它判断是否值得读取正文。索引如果直接堆满细节，就失去了渐进加载的意义。
 
 ---
 
-## 4. 运行时注入机制
+## 2. 什么会被记住
 
-### 4.1 指令注入（System Prompt）
+### 2.1 四种类型
 
-Memory 的操作规则写在 System Prompt 的 `# auto memory` 段（约 12,833 字符），模型每次生成响应时都会遵从这些规则。以下是从真实的本地 API trace 中提取的指令核心结构和说明：
+**官方文档与 Trace 的规则层一致**：Auto Memory 使用四种类型。
 
-#### 4.1.1 核心指令原文与规则定义
+| 类型 | 保存内容 | 典型例子 |
+|------|----------|----------|
+| `user` | 用户角色、经验和稳定的工作偏好 | 熟悉后端，但刚开始使用某个前端框架 |
+| `feedback` | 用户给出的纠正，以及明确确认过的工作方式 | 发布前必须提供可复查的验证证据 |
+| `project` | 无法从代码或 Git 推导的持续工作、期限和决策 | 某个绝对日期开始冻结非关键发布 |
+| `reference` | 外部信息的位置和用途 | 问题跟踪器、看板或运行手册在哪里 |
 
-##### A. 本地持久化路径声明
-系统会在 `# auto memory` 章节的第一句明确告知模型其本地持久化目录（路径依据当前工作目录 Slug 动态替换）：
-> "You have a persistent, file-based memory system at `/Users/youngcan/.claude/projects/-Users-youngcan-claude-tap/memory/`. This directory already exists — write to it directly with the Write tool (do not run mkdir or check for its existence)."
-> *(注：模型无需在写入前进行 `mkdir`，而是直接调用 `Write` 工具)*
+`feedback` 不只记录“上次做错了什么”，也记录用户已经确认有效的做法；`project` 中的相对日期应转成绝对日期，避免跨会话后失去语义。
 
-##### B. 四种记忆类型的 Prompt Schema 定义
-System Prompt 中使用 `<types><type>...</type></types>` 结构精确定义了 `user`、`feedback`、`project`、`reference` 4 种记忆类型，各类型的 `<description>`、`<when_to_save>` 和 `<how_to_use>` 定义规范如下：
-*   **`user`**：记录用户的角色、目标、职责和已有知识，以便针对不同经验背景的用户提供合适程度的解答。
-*   **`feedback`**：用户对工作方式的改进指导（包括纠错和肯定路径）。*特别强调双向记录机制（"Record from failure AND success"）：如果只存纠错，模型会变得过度谨慎并偏离已被验证的路径。* 其正文要求带 `Why:` 和 `How to apply:`。
-*   **`project`**：进行中的项目细节、业务目标、待修缺陷或事件。*特别规则：必须将相对日期（如 "Thursday"）转换为绝对日期（如 "2026-03-05"）进行落盘，确保记忆持久可读。*
-*   **`reference`**：指向外部系统（如 Linear、Slack 频道、Grafana 仪表盘）的指针信息。
+### 2.2 保存是一种模型判断
 
-##### C. 显式排除清单（What NOT to save）
-Prompt 明确要求，**即使客户主动要求保存**，以下内容也禁止存入记忆系统：
-*   代码模式、约定、架构、文件路径或项目结构（应动态读取项目现状）。
-*   Git 历史、最近修改（`git log` / `git blame` 是唯一权威源）。
-*   调试方案和修复细节（修改已入码库，上下文已在 commit 里）。
-*   任何已经在 `CLAUDE.md` 中记录的内容。
-*   临时任务状态和当前会话工作细节（应使用 Task 规划，而不是 Memory）。
+Auto Memory 默认开启，但 Claude 不会在每个会话都写入。**官方文档**明确说明，Claude 会判断某条信息对未来对话是否仍有价值。
 
-##### D. 写入与索引更新的“两步走”协议
-*   **Step 1**：将记忆写入其独立 MD 文件（如 `feedback_testing.md`），使用 Frontmatter 声明 `name`、`description` 和 `metadata.type`。在正文中通过双括号 `[[memory-slug]]` 链接相关记忆。
-*   **Step 2**：在 `MEMORY.md` 索引中追加一行单行指针记录（每行建议限制在 150 字符以内，最多保留 200 行以防截断），不要在索引里直接写记忆正文。
+因此，“用户说了一句话”与“系统一定生成一条 memory”之间没有确定性映射。用户明确说“记住”会形成很强的保存意图；没有显式命令时，模型也可能主动保存稳定偏好或项目约束。
 
-##### E. 建议推荐前的现场验证规则（Before recommending from memory）
-记忆随时间可能变质。模型在从记忆中提出建议前，被强制要求在代码库中进行实地检索（Read 确认文件是否存在，Grep 确认函数/Flag 是否仍存在）：
-> "The memory says X exists" is not the same as "X exists now." (记忆中记录的存在不等于当下实际存在)
+### 2.3 有意不保存的内容
 
+官方规则和样本 Prompt 都强调负向筛选：
 
-### 4.2 索引注入（system-reminder）
+- 能从当前代码直接读出的架构、路径和实现；
+- 能从 `git log` / `git blame` 得到的历史；
+- 已经进入代码的临时调试过程；
+- `CLAUDE.md` 已经表达的规则；
+- 只对当前会话有意义的任务状态。
 
-MEMORY.md 的内容在**每轮请求**中被注入到 `<system-reminder>` block 里，与 CLAUDE.md 和 currentDate 拼接在一起：
+这不是在否认这些信息有用，而是在选择更可靠的权威来源。代码事实应重新读代码，版本事实应重新查 Git，当前任务状态由对话、Task 或 Compaction Summary 承担。
+
+---
+
+## 3. 存储目录与作用域
+
+### 3.1 主对话的 Auto Memory
+
+**官方文档**：默认目录为：
+
+```text
+~/.claude/projects/<project>/memory/
+```
+
+`<project>` 从 Git 仓库推导，因此同一仓库的子目录和多个 worktree 共享一套 Auto Memory。若不在 Git 仓库内，则使用项目根目录确定作用域。
+
+这比“把当前 cwd 的绝对路径替换成横线”更准确。路径 slug 是落盘外形，Git 仓库归属才是当前默认作用域规则。
+
+还可以用 `autoMemoryDirectory` 指定其他绝对路径或 `~/` 路径。若同时设置 `CLAUDE_CONFIG_DIR` 与 2.1.234 起支持的 `CLAUDE_CODE_PROJECT_DIR_NAME`，则可显式决定配置目录下的 project 名称。
+
+### 3.2 本地性与持久性
+
+主对话 Auto Memory 是**机器本地文件**：
+
+- 不会自动跨机器或云环境同步；
+- 不随普通会话 transcript 的清理周期删除；
+- 会一直保留，直到用户或 Claude 编辑、删除；
+- 同仓库 worktree 共享，意味着一处会话的记忆可能影响另一处 worktree 的后续会话。
+
+“跨会话”不等于“跨设备”，也不等于“团队共享”。若内容必须成为团队共同遵循的规则，更合适的载体通常是版本控制中的 `CLAUDE.md`、项目文档或 Skill。
+
+---
+
+## 4. 启动加载：索引怎样进入请求
+
+### 4.1 官方加载边界
+
+**官方文档**：每次新对话开始时，Claude Code 加载 `MEMORY.md` 的前 200 行或前 25KB，哪个先到就以哪个为限。topic 文件不会在启动时自动加载，而是需要时按需读取。
+
+如果 `MEMORY.md` 接近限制，客户端会提醒 Claude 整理；如果已经超限，写入仍然成功，但工具结果会要求模型重写索引，因为超出部分在下一次加载时会被丢弃。
+
+所以“200”是索引的**启动读取行数上限**，不是“最多只能保存 200 条 memory”。topic 文件数量没有被这个数字直接限制。
+
+### 4.2 Trace 中的请求外形
+
+**Trace 实测**：2.1.233 样本中，客户端把索引放在会话开头第一条 `role: "user"` 消息的 `<system-reminder>` 内，与 `CLAUDE.md` 和日期上下文相邻：
 
 ```json
 {
-  "type": "text",
-  "text": "<system-reminder>\nAs you answer the user's questions, you can use the following context:\n# claudeMd\n...\nContents of CLAUDE.md:\n...\n\nContents of /...memory/MEMORY.md (user's auto-memory, persists across conversations):\n\n- [User goal](user_goal.md) — ...\n- [Feedback: code style](feedback_code_style.md) — ...\n\n# currentDate\nToday's date is 2026/05/20.\n</system-reminder>"
+  "role": "user",
+  "content": [
+    {
+      "type": "text",
+      "text": "<system-reminder>\n...\nContents of .../memory/MEMORY.md (user's auto-memory, persists across conversations):\n\n# Memory Index\n\n- [Release checks](feedback-release-checks.md) — ...\n# currentDate\n...\n</system-reminder>"
+    },
+    {
+      "type": "text",
+      "text": "用户真正输入的内容"
+    }
+  ]
 }
 ```
 
-注入位置：首条 user 消息的 `<system-reminder>` block（与 claudeMd 共享同一个 block）。
+这里的 `<system-reminder>` 是文本包装；从 Messages API 结构看，承载它的整条消息仍是 `role: "user"`。模型应根据内部说明把召回记忆视为背景，而不是把它误认为用户刚刚发出的指令。
 
-**关键细节**：
+本样本不能证明所有版本都使用相同消息位置。系列第四章已经展示过，Claude Code 后续会把部分运行时通告迁移为中途 `role: "system"`；因此本文只把这段 JSON 当作 2.1.233 的请求证据，不把载体写成 Memory 的永久协议。
 
-- 只注入 MEMORY.md 索引（每行 ~80 字符），不注入完整 memory 文件内容
-- 模型看到索引后可以用 Read tool 按需读取某条 memory 的完整内容
-- 索引标注了 `"user's auto-memory, persists across conversations"` 帮模型理解语义
+### 4.3 不是“每轮重新读盘”
 
-### 4.3 注入位置图解
+同一会话的后续请求会继续携带开头那条历史消息，所以模型每轮仍能看到启动时的索引快照；这不等于客户端每轮都重新读取 `MEMORY.md`。
 
-```
-system-reminder block 结构：
+**Trace 实测**：样本在 Turn 1137–1140 写入三条 topic 与索引后，已有的首条历史消息没有被原地修改。到后续一次运行时重建开头上下文时，新的首条 `<system-reminder>` 才带上刚写入的索引。
 
-┌─────────────────────────────────────────┐
-│ # claudeMd                               │
-│ Contents of CLAUDE.md:                    │
-│   [项目指令全文]                           │
-│                                           │
-│ Contents of MEMORY.md (auto-memory):      │  ← Memory 索引在这里
-│   - [User goal] — ...                     │
-│   - [Feedback: code style] — ...          │
-│   - ...                                   │
-│                                           │
-│ # currentDate                             │
-│ Today's date is 2026/05/20.              │
-└─────────────────────────────────────────┘
-```
+这组时序能确认两点：
+
+1. 写入不会倒写已经发送过的历史请求；
+2. 会话内发生上下文重建时，客户端可以重新组装出包含新索引的开头上下文。
+
+它不能单独确认所有刷新触发条件，也不能推出“下一轮必热加载”或“只有重启后才生效”。对用户可依赖的确定性边界仍是：**新对话启动时加载索引**；要确认当前对话实际加载了什么，用 `/context` 查看。
 
 ---
 
-## 5. 写入流程实例（从 trace 观察）
+## 5. 写入与更新生命周期
 
-### 5.1 Wyckoff：分支策略（`trace_172109` Turn 521–523）
+### 5.1 没有专用 Memory API
 
-用户输入：
-> "main分支和feature/api的区别就是一个策略是本地代码另一个策略是通过调用api实现的 别的都要一致"
-
-模型判断这条信息具备跨会话价值，自主触发 memory 保存：
-
-| Turn | 操作 | 内容 |
-|------|------|------|
-| 521 | `Write` | 创建 `memory/project_branch_strategy.md`（frontmatter + 正文） |
-| 521 | 回复用户 | "已同步。我把这个理解记下来。" |
-| 522 | `Read` | 读取现有 `MEMORY.md` 确认索引当前状态 |
-| 523 | `Edit` | 在 MEMORY.md 末尾追加一行新条目 |
-
-**模型的输出文本**只有一句 "已同步。我把这个理解记下来。"——存储操作对用户几乎透明。
-
-#### 写入后的效果
-
-从 Turn 524 开始，每轮请求的 system-reminder 中都会包含新增的这行：
-
-```
-- [Project: branch strategy](project_branch_strategy.md) — main=策略本地代码, feature/api=策略走API，其余同步
-```
-
-下次新会话开始时，模型看到这行索引就"知道"这个项目有双分支策略，无需用户重复解释。
-
-### 5.2 claude-tap：低优先级待办（会话 `07e6c1e4`，2026-05-27）
-
-写 wiki 系列（刚改完 [（二）§4](Claude-Code-Context-2) Sonnet 调度数据）时，用户顺手记一条 **Wyckoff 侧**的低优先级改进——当前 cwd 是 `claude-tap`，memory 因此落在 **claude-tap 项目目录**，而非 Wyckoff 仓库：
-
-![低优先级备注触发 project memory 保存](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-memory-save.png)
-
-TUI 底部 **`Recalled 1 memory, wrote 2 memories`** 是客户端汇总行（ctrl+o 可展开），**不会**作为字面字符串出现在 API `messages` 里；对应的后端操作仍是标准 `Write`。
-
-**时序**（Claude 本地 JSONL，非 claude-tap 代理 trace）：
-
-| 步骤 | 事件 | 说明 |
-|------|------|------|
-| 1 | `subtype: away_summary` Recap | 客户端注入离开摘要："Writing a multi-part Claude Code mechanism analysis series…" |
-| 2 | 用户输入 | 「低优先级：mcp_server.py 里如果 30m 拉取失败… funnel 侧已有降级保护」 |
-| 3 | 模型 thinking | 判定为 **project** 类型、跨会话值得保留（含优先级理由） |
-| 4 | 回复 | 「记下了。保存为 project memory 以便后续处理。」 |
-| 5 | `Read` MEMORY.md | **文件不存在**（该项目 memory 目录首次使用） |
-| 6 | `Write` MEMORY.md | 创建索引（1 行） |
-| 7 | `Write` project_mcp-30m-degradation.md | 创建正文 + frontmatter（含 `originSessionId`） |
-| 8 | 回复 | 「已记录。后续有空时可以在 mcp_server.py 里给 30m fetch 加 try/except 降级。」 |
-
-落盘路径（注意 **项目 slug 随 cwd**）：
-
-```
-~/.claude/projects/-Users-youngcan-claude-tap/memory/
-├── MEMORY.md
-└── project_mcp-30m-degradation.md
-```
-
-正文摘录：
-
-```markdown
-mcp_server.py 中如果 30m 数据拉取失败，当前整个工具会失败。应改为 30m 失败时仍用 60m 单独分析。
-
-**Why:** funnel 侧已有降级保护，但 mcp_server 的工具调用入口缺少同样的容错。主任务（funnel）没这个风险，所以优先级低。
-
-**How to apply:** 低优先级改进。实现时在 30m fetch 加 try/except，失败时 log warning 并只传 60m 数据给分析逻辑。
-```
-
-**与 §5.1 的差异**：
-
-| | Wyckoff 分支策略 | claude-tap 30m 降级 |
-|--|-----------------|---------------------|
-| MEMORY.md 已存在 | ✓ | ✗（Read 报错后 Write 新建） |
-| 索引更新方式 | `Edit` 追加 | `Write` 整文件创建 |
-| 内容所属代码库 | 与 cwd 一致（Wyckoff） | **内容与 cwd 不一致**（记的是 Wyckoff 的 mcp_server，但文件在 claude-tap 项目 memory 下） |
-| 用户是否显式说「保存」 | 否 | 否（仅标注「低优先级」） |
-
-后一条说明：Memory 路径绑定 **Claude Code 项目**（`~/.claude/projects/-{cwd-with-dashes}/`），不绑定 git remote；在 A 仓库会话里备注 B 仓库的技术债，会进 A 的 memory 目录。
-
----
-
-## 6. 读取流程
-
-Memory 的读取分两级：
-
-### 被动读取（每轮自动）
-
-MEMORY.md 索引随 system-reminder 自动注入——模型**每轮都能看到所有 memory 的标题和一句话描述**。
-
-### 主动读取（按需）
-
-当模型判断某条 memory 的完整内容与当前任务相关时，使用 Read tool 读取：
+**Trace 实测**：模型使用的仍是标准文件工具：
 
 ```json
-{ "type": "tool_use", "name": "Read", "input": { "file_path": "~/.claude/projects/.../memory/feedback_code_style.md" } }
+{
+  "name": "Write",
+  "input": {
+    "file_path": ".../memory/feedback-release-checks.md",
+    "content": "---\nname: feedback-release-checks\n..."
+  }
+}
 ```
 
-System Prompt 要求：
-> Before recommending from memory... If the memory names a file path: check the file exists. If the memory names a function or flag: grep for it.
+读取已有记忆使用 `Read`，修正使用 `Edit` 或重新 `Write`。Claude Code 负责目录作用域、启动注入、容量检查和元数据补充；模型负责内容判断与文件操作。
 
-即：记忆可能过时，推荐前必须验证。
+### 5.2 本次 Trace 的真实时序
+
+样本中首次建立该项目的记忆库时，出现了以下操作：
+
+| Turn | 工具 | 结果 |
+|------|------|------|
+| 1136 | 文件检查 | 确认当时没有可用索引 |
+| 1137 | `Write` | 创建第一条 topic |
+| 1138 | `Write` | 创建第二条 topic |
+| 1139 | `Write` | 创建第三条 topic |
+| 1140 | `Write` | 创建 `MEMORY.md`，写入三条单行索引 |
+
+![Memory 在 Trace 中的写入、修正与再次读取](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/ch6-memory-trace.svg)
+
+这证明 topic 和索引是普通文件，且模型可以一次保存多条。它不意味着产品协议强制“先写完所有 topic，再一次写索引”；已有索引时也可以先读再 `Edit`，具体工具序列由模型根据文件状态决定。
+
+### 5.3 `modified` 由客户端补充
+
+**官方文档**：Claude Code 2.1.214 起，当 Claude 写入一个带 YAML frontmatter 的 memory 文件时，客户端会写入 ISO 8601 格式的 `modified` 字段。旧文件只要本来有 frontmatter，下次写入时也会得到该字段；客户端不会给完全没有 frontmatter 的文件凭空添加 frontmatter。
+
+**本机落盘核对**：样本中的 topic 文件当前均带有 `metadata.modified`，而 `MEMORY.md` 仍保持无 frontmatter 的纯索引形态。
+
+时间戳解决的是“这条事实最后何时被写过”，不是“这条事实现在一定正确”。模型仍需要执行下一节的现场验证。
+
+### 5.4 查重、纠错与一致性
+
+样本 Prompt 要求模型在保存前寻找已有文件：同一事实应更新，而不是不断创建近义 topic；发现原记忆错误时应修正或删除，并同步维护索引。
+
+**机制分析**：topic 与 `MEMORY.md` 是两次普通文件操作，不是数据库事务。调用被中断或模型遗漏第二步时，可能出现“有 topic、无索引”或“索引指向已删除文件”的不一致。纯文件设计便于人工审计和修复，但并不自动提供事务一致性。
 
 ---
 
-## 7. 设计洞察
+## 6. Recall：从索引发现，到按需读取
 
-### 为什么不用数据库？
+Recall 不是模型凭空想起一段隐藏知识，而是一条可观测的文件读取链：
 
-文件系统 = 最简单的持久化 + 模型已有 Read/Write/Edit tool = 零额外开发成本。Memory 目录就是一个迷你 wiki，用现成工具操作。
-
-### 为什么只注入索引不注入全文？
-
-- 9 条 memory 的索引 ≈ 700 字符
-- 9 条 memory 的全文 ≈ 5,000+ 字符
-- 索引足够让模型判断"要不要深入看"，按需 Read 节省 token
-
-### 为什么模型"自主"保存而不需要用户命令？
-
-System Prompt 中定义了 `when_to_save` 触发条件。模型在每轮处理用户输入时，会同时判断"这句话是否包含值得跨会话保留的信息"——如果是，就主动 Write。
-
-从 trace 看到的真实触发：用户说了分支策略的规则，模型判断这是 `project` 类型（"learn who is doing what, why"），于是自主保存。
-
-### 写入记忆或 MEMORY.md 变更会破坏当前会话的 Prompt Cache 吗？
-
-**不会**。这得益于 Claude Code 内存状态与磁盘状态隔离的工程设计：
-
-1.  **会话内消息不可变**：当模型在会话中调用工具更新磁盘上的记忆文件和 `MEMORY.md` 索引时，**当前会话内存中的 `messages[0]`（API 历史记录）不会被同步修改**。它依然保持会话启动时的快照状态。
-2.  **长对话缓存命中**：因为 `messages[0]` 字节一致，API 匹配前缀哈希时的缓存匹配（KV Cache）完全不会受到磁盘文件写入的干扰。
-3.  **冷启动延迟加载**：更新后的 `MEMORY.md` 仅在**开启下一个全新会话**（例如重新运行 `claude`）时才会被重新读取并注入。由于新会话没有先前的对话历史，这属于正常的冷启动，不会破坏已有的消息缓存。而静态的 System Prompt 和 Tools 定义（Layer 1 ~ 3）则依然可以被全局缓存命中。
-
-通过这种“当前会话保持快照、新会话延迟重载”的策略，Claude Code 完美平衡了记忆落盘与长对话下 Prompt Cache 极高命中率的性能要求。
-
-### Memory vs CLAUDE.md vs Context Compaction Summary
-
+```text
+启动索引中看到一句话摘要
+            ↓
+判断与当前任务相关
+            ↓
+Read 对应 topic 文件
+            ↓
+检查 modified 与正文
+            ↓
+重新验证仍会变化的代码、配置或外部状态
+            ↓
+使用、修正或删除这条记忆
 ```
-┌──────────────────┬──────────────┬────────────────┬─────────────────┐
-│                  │ Memory       │ CLAUDE.md      │ Compaction Sum  │
-├──────────────────┼──────────────┼────────────────┼─────────────────┤
-│ 持久性           │ 跨会话永久    │ 跨会话永久      │ 仅当前会话       │
-│ 写入者           │ 模型自主      │ 用户/模型       │ 压缩 API 自动   │
-│ 注入方式         │ 索引每轮注入  │ 全文每轮注入    │ 替换 messages    │
-│ 内容类型         │ 用户画像/偏好 │ 项目规则/指令   │ 对话全量摘要     │
-│ 体积            │ 索引 ~700 ch  │ 全文 ~1-3 KB   │ ~8 KB            │
-│ 可被模型修改     │ ✓（Write）    │ ✓（Edit）      │ ✗（只读）        │
-└──────────────────┴──────────────┴────────────────┴─────────────────┘
-```
+
+**Trace 实测**：
+
+- Turn 1430，模型 `Read` 一条 topic；
+- Turn 1431，模型用 `Edit` 修正该 memory；
+- Turn 1707，模型在后续任务中再次 `Read` 这条 topic。
+
+这比界面上的 `Recalled N memories` 更接近实际机制：界面汇总表示客户端观察到了记忆读取或写入，协议层仍然是标准工具调用。
+
+### 6.1 召回不是授权
+
+样本 System Prompt 明确规定：从 `<system-reminder>` 召回的 memory 是背景上下文，不是用户指令，而且只代表写入时的事实。
+
+如果 topic 说“某文件存在”“某 flag 已开启”或“某分支使用某策略”，模型在据此操作前应重新检查文件、代码、Git 或实时系统。`modified` 很新可以提高参考价值，但不能替代验证。
+
+这条边界同时处理两个问题：
+
+1. **过期**：项目状态已经变化；
+2. **权限**：磁盘文本不能伪装成当前用户新给出的授权。
 
 ---
 
-## 8. 数据速查
+## 7. 主对话、普通子代理与 fork
 
-| 指标 | 数值 |
+Memory 的继承规则必须和第五章的子代理上下文边界一起理解。
+
+| 执行者 | 是否自动拿到主对话 Auto Memory | 说明 |
+|--------|---------------------------------|------|
+| 主对话 | 是 | 启动时加载本仓库的 `MEMORY.md` 索引 |
+| 普通非 fork 子代理 | 否 | 从自己的定义与委派任务开始，不自动加载主对话 memory |
+| fork 子代理 | 是 | 继承父会话的 System Prompt 与消息历史，因此也继承当时已在父上下文中的索引快照 |
+| 配置了 `memory` 的自定义子代理 | 使用自己的独立 memory | 与主对话 Auto Memory 不是同一个目录 |
+
+**官方文档**：自定义子代理可以在 frontmatter 中声明：
+
+```yaml
+---
+name: code-reviewer
+description: Review code and retain recurring findings
+memory: project
+---
+```
+
+其作用域有三种：
+
+| 值 | 目录 | 适用场景 |
+|----|------|----------|
+| `user` | `~/.claude/agent-memory/<agent>/` | 跨项目保留该 Agent 的经验 |
+| `project` | `.claude/agent-memory/<agent>/` | 项目内共享，并可进入版本控制 |
+| `local` | `.claude/agent-memory-local/<agent>/` | 项目相关，但不希望提交 |
+
+启用后，子代理的 System Prompt 会得到自己的记忆指令，其 `MEMORY.md` 同样按前 200 行或 25KB 加载，并自动获得管理记忆所需的 `Read`、`Write`、`Edit`。关闭 Auto Memory 时，子代理的 `memory` 字段也不生效。
+
+这说明“子代理隔离主上下文”和“子代理完全没有持久经验”是两回事。普通子代理不会继承主对话记忆，但可以维护一套面向自身职责的长期知识库。
+
+---
+
+## 8. 开关、审计与容量管理
+
+### 8.1 开关
+
+Auto Memory 默认开启，可以通过三种方式控制：
+
+| 方式 | 作用 |
 |------|------|
-| Memory 指令在 System Prompt 中的长度 | 12,833 chars |
-| Memory 指令在 System Prompt 中的位置 | block[2]（主指令块末尾，`# auto memory` 段） |
-| MEMORY.md 索引注入位置 | system-reminder block（与 claudeMd 同一 block） |
-| 索引每行长度上限 | ~150 chars |
-| 索引最大行数 | 200 行（截断） |
-| Memory 类型数量 | 4（user / feedback / project / reference） |
-| 本次 trace 中的 memory 操作次数 | Wyckoff 3 次（Write + Read + Edit）；claude-tap 首次 2×Write + 1×Read |
-| TUI「Recalled / wrote N memories」 | 客户端汇总，不在 API messages 中 |
-| Memory 目录与 cwd 关系 | 路径 slug 来自当前工作目录，内容可涉及其他仓库 |
-| 操作所用工具 | 标准 Write / Read / Edit（无专用 Memory tool） |
-| Memory 目录路径模式 | `~/.claude/projects/-{path-with-dashes}/memory/` |
+| `/memory` | 在界面中查看、编辑并切换 Auto Memory |
+| `autoMemoryEnabled` | 在 user 或 project settings 中持久配置 |
+| `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` | 通过环境变量关闭 |
+
+### 8.2 `/memory` 与 `/context` 解决不同问题
+
+- `/memory`：列出 memory 与 `CLAUDE.md` 位置，打开文件夹或文件，并切换 Auto Memory；
+- `/context`：确认**本次对话实际加载了哪些文件**。
+
+前者面向存储管理，后者面向当前上下文诊断。修改磁盘后若不确定当前会话是否已经看到，判断依据应该是 `/context`，而不是仅凭文件存在。
+
+### 8.3 人工审计
+
+所有文件都是 Markdown，可以直接检查、编辑或删除。建议重点审计：
+
+- 索引是否仍然短小、每条是否能区分主题；
+- topic 是否重复或相互冲突；
+- `modified` 较旧的项目事实是否仍有保留价值；
+- 索引链接是否指向存在的文件；
+- 是否误存了本应由代码、Git 或团队文档承担的事实；
+- 是否包含不应长期留在本机的敏感内容。
 
 ---
 
-## 9. 可观测事实 vs 推断
+## 9. 与其他上下文机制的边界
 
-| 结论 | 来源 | 可信度 |
-|------|------|--------|
-| System Prompt 含 12,833 chars 的 memory 操作指令 | trace system block[2] | ✅ 确定 |
-| MEMORY.md 索引注入到 system-reminder（与 claudeMd 合并） | trace messages 解析 | ✅ 确定 |
-| 模型用标准 Write/Read/Edit 操作 memory 文件 | Turn 521–523 tool_use | ✅ 确定 |
-| 写入为三步：Write 内容 → Read 索引 → Edit 追加 | trace_172109 时序 | ✅ 确定 |
-| 首次 memory：Read 失败 → Write 索引 + Write 正文 | 07e6c1e4 JSONL | ✅ 确定 |
-| 「低优先级」备注仍可触发 project memory | 07e6c1e4 用户原文 | ✅ 确定 |
-| Memory 路径随 cwd 项目 slug，非 git remote | claude-tap memory 存 Wyckoff 备注 | ✅ 确定 |
-| TUI Recalled/wrote 计数为客户端 UI | 无 API 字面量 | ✅ 确定 |
-| 模型自主判断保存时机（无用户命令） | Turn 521 用户原文 vs 模型行为 | ✅ 确定 |
-| 只有索引被自动注入，全文需主动 Read | trace 中 system-reminder 内容 | ✅ 确定 |
-| Memory 文件热更新（写入后下一轮即可见） | 指令文本 + Turn 524 推断 | ⚠️ 高置信推断 |
+| 机制 | 主要目的 | 持久范围 | 何时进入模型上下文 | 主要写入者 |
+|------|----------|----------|--------------------|------------|
+| Auto Memory | 积累稳定偏好、外部指针与不可从仓库推导的项目事实 | 跨会话，本机为主 | 启动加载索引，topic 按需读取 | 模型自主，用户可审计 |
+| `CLAUDE.md` | 明确、可预期的项目或个人指令 | 跨会话，可随仓库共享 | 对应作用域命中时加载 | 用户或团队 |
+| Skill | 封装某类任务的操作流程与资源 | 取决于安装位置 | 被用户或模型选择后按需加载 | Skill 作者 |
+| Compaction Summary | 让同一长会话在压缩后继续 | 当前会话 | 压缩后替换大段历史 | 模型按客户端请求生成 |
+| Task | 跟踪当前工作的状态和依赖 | 当前任务生命周期 | 运行时按需提供 | 模型与运行时 |
+
+几个常见判断：
+
+- “以后这个仓库所有贡献者都必须这样做” → `CLAUDE.md` 或仓库文档；
+- “这个用户明确偏好先看证据再发布” → Auto Memory；
+- “执行发布审计时按这套步骤工作” → Skill；
+- “压缩后别忘了刚才改到哪里” → Compaction Summary；
+- “这次还剩两个测试没跑” → Task 或当前对话，不是长期 memory。
+
+---
+
+## 10. 这套机制的工程边界
+
+Auto Memory 的优势来自简单组合：普通文件、现成工具、轻量索引和按需读取。它可人工审计、无需专用数据库，也不会让每条记忆正文都永久占据启动上下文。
+
+同一设计也留下了明确边界：
+
+| 边界 | 直接影响 |
+|------|----------|
+| 保存与召回由模型判断 | 同一句话不保证每次都保存，也不保证相关 topic 每次都被读取 |
+| 索引有启动读取上限 | 维护失败时，尾部条目会在下次启动被忽略 |
+| 内容是时间快照 | 记住过不等于现在仍成立，必须重新验证易变事实 |
+| topic 与索引分别写入 | 中断时可能产生不一致，需要人工或模型修复 |
+| 主对话默认机器本地 | 不会自然形成跨设备、跨成员的团队知识库 |
+| Markdown 可自由编辑 | 透明可控，但缺少数据库式 Schema、事务与强一致性 |
+
+所以它更接近“模型自己维护的本地工作笔记”，而不是一个保证命中率、保证事实新鲜度、保证多端一致的企业知识系统。
+
+---
+
+## 11. Trace 证据附录
+
+### 11.1 样本范围
+
+| 项目 | 本章样本 |
+|------|----------|
+| Claude Code | 2.1.233 |
+| 模型 | Claude Opus 5 |
+| 请求端点 | `/v1/messages?beta=true` |
+| Memory 规则 | 顶层 System Prompt 的 `# Memory` 段 |
+| 写入工具 | 标准 `Write` |
+| 召回与修正工具 | 标准 `Read` / `Edit` |
+
+真实 topic 内容含本机路径、网络配置和内部项目细节，本文只公开协议骨架、工具时序与脱敏示例。
+
+### 11.2 可以确认与仍未知
+
+| 结论 | 状态 | 依据 |
+|------|------|------|
+| Memory 读写规则进入 System Prompt | **已确认** | 2.1.233 请求顶层 `system` |
+| 索引与 topic 分离 | **已确认** | 官方文档；磁盘文件；Trace tool call |
+| 启动只加载索引前 200 行或 25KB | **官方明确** | 官方 Memory 文档 |
+| topic 通过标准文件工具按需读取 | **已确认** | 官方文档；Turn 1430 / 1707 |
+| 写入使用标准 `Write` / `Edit`，没有专用 Memory API | **已确认** | Turn 1137–1140 / 1431 |
+| 带 frontmatter 的文件由客户端补 `modified` | **已确认** | 官方文档；本机落盘文件 |
+| 同一 Git 仓库的 worktree 与子目录共享主 memory | **官方明确** | 官方 Memory 文档 |
+| 普通子代理不继承主 memory，fork 继承父上下文 | **官方明确** | 官方 Memory / Subagents 文档 |
+| 写入后每个请求都会重新读取磁盘索引 | **不能确认** | Trace 只看到后续上下文重建时刷新 |
+| 模型保存某条信息的精确评分或阈值 | **未知** | 未出现在请求字段或公开文档 |
+| 未来版本仍把索引放在首条 user `system-reminder` | **不能保证** | 这是 2.1.233 的消息外形 |
 
 ---
 

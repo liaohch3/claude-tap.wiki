@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="520" viewBox="0 0 1440 520" role="img" aria-labelledby="title desc">
+  <title id="title">Memory 在 Trace 中的写入、修正与再次读取</title>
+  <desc id="desc">Claude Code 2.1.233 样本先检查索引，再连续写入三个 topic 和 MEMORY.md；后续读取一条 topic、修正它，并在更晚的任务中再次读取记忆。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#64748b"/></marker>
+    <style>
+      .title { font: 700 30px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #0f172a; }
+      .subtitle { font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #64748b; }
+      .turn { font: 700 14px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #2563eb; }
+      .label { font: 700 18px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #0f172a; }
+      .body { font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #475569; }
+      .box { stroke-width: 1.5; rx: 14; }
+      .line { stroke: #64748b; stroke-width: 2.5; fill: none; marker-end: url(#arrow); }
+    </style>
+  </defs>
+  <rect width="1440" height="520" rx="20" fill="#f8fafc"/>
+  <text x="60" y="58" class="title">一条真实 Memory 生命周期的可观测工具序列</text>
+  <text x="60" y="91" class="subtitle">Claude Code 2.1.233；Turn 指本次 API Trace 的 response tool call</text>
+
+  <line x1="105" y1="205" x2="1325" y2="205" class="line"/>
+  <g><circle cx="125" cy="205" r="10" fill="#94a3b8"/><rect x="65" y="125" width="120" height="62" class="box" fill="#fff" stroke="#cbd5e1"/><text x="82" y="149" class="turn">TURN 1136</text><text x="82" y="173" class="body">检查：无索引</text></g>
+  <g><circle cx="355" cy="205" r="10" fill="#3b82f6"/><rect x="285" y="223" width="140" height="76" class="box" fill="#eff6ff" stroke="#93c5fd"/><text x="305" y="249" class="turn">TURN 1137</text><text x="305" y="274" class="label">Write</text><text x="305" y="293" class="body">topic A</text></g>
+  <g><circle cx="550" cy="205" r="10" fill="#3b82f6"/><rect x="480" y="125" width="140" height="76" class="box" fill="#eff6ff" stroke="#93c5fd"/><text x="500" y="151" class="turn">TURN 1138</text><text x="500" y="176" class="label">Write</text><text x="500" y="195" class="body">topic B</text></g>
+  <g><circle cx="745" cy="205" r="10" fill="#3b82f6"/><rect x="675" y="223" width="140" height="76" class="box" fill="#eff6ff" stroke="#93c5fd"/><text x="695" y="249" class="turn">TURN 1139</text><text x="695" y="274" class="label">Write</text><text x="695" y="293" class="body">topic C</text></g>
+  <g><circle cx="960" cy="205" r="10" fill="#8b5cf6"/><rect x="875" y="116" width="170" height="85" class="box" fill="#f5f3ff" stroke="#c4b5fd"/><text x="897" y="143" class="turn">TURN 1140</text><text x="897" y="169" class="label">Write</text><text x="897" y="190" class="body">MEMORY.md 索引</text></g>
+  <g><circle cx="1250" cy="205" r="10" fill="#10b981"/><rect x="1152" y="223" width="196" height="76" class="box" fill="#ecfdf5" stroke="#86efac"/><text x="1174" y="249" class="turn">后续上下文重建</text><text x="1174" y="276" class="body">开头出现新索引快照</text></g>
+
+  <rect x="110" y="365" width="350" height="98" class="box" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="137" y="394" class="turn">TURN 1430</text><text x="137" y="422" class="label">Read topic</text><text x="137" y="447" class="body">发现已保存事实需要修正</text>
+  <path d="M460 414 H530" class="line"/>
+  <rect x="545" y="365" width="350" height="98" class="box" fill="#fff7ed" stroke="#fdba74"/>
+  <text x="572" y="394" class="turn">TURN 1431</text><text x="572" y="422" class="label">Edit topic</text><text x="572" y="447" class="body">纠正错误记忆，而不是追加重复条目</text>
+  <path d="M895 414 H965" class="line"/>
+  <rect x="980" y="365" width="350" height="98" class="box" fill="#ecfdf5" stroke="#86efac"/>
+  <text x="1007" y="394" class="turn">TURN 1707</text><text x="1007" y="422" class="label">Read another topic</text><text x="1007" y="447" class="body">更晚的任务再次按需召回</text>
+</svg>
