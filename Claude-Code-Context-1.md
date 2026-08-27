@@ -11,7 +11,7 @@
 > - **（一）请求结构全解** ← 本文
 > - [（二）Agent Loop 与运行时机制](Claude-Code-Context-2)
 > - [（三）上下文压缩（Context Compaction）](Claude-Code-Context-3)
-> - [（四）Skills 与 Commands](Claude-Code-Context-4)
+> - [（四）Skills 技能系统](Claude-Code-Context-4)
 > - [（五）Memory 记忆系统](Claude-Code-Context-5)
 > - [（六）Task 任务与后台通知](Claude-Code-Context-6)
 > - [（七）Plan Mode 与用户确认](Claude-Code-Context-7)
@@ -449,7 +449,7 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
 
 | 内容 | 注入位置 | 详见 |
 |------|----------|------|
-| 可用 Skill 列表 | 首条 user 消息的 `<system-reminder>` | [（四）](Claude-Code-Context-4) |
+| 可用 Skill 列表 | 当前版本的对话中途 `system` 消息；旧版为首条 user 消息中的 `<system-reminder>` | [（四）](Claude-Code-Context-4) |
 | `CLAUDE.md` 全文 | 同一条 reminder 里的 `# claudeMd` | 本文 §4.4 |
 | 可用 Agent 类型 | 当前版本的对话中途 `system` 消息 | [（九）](Claude-Code-Context-9) |
 | 日期变更 | 当前版本的对话中途 `system` 消息；旧版为 user `<system-reminder>` | 本文 §4.4 |

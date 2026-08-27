@@ -1,4 +1,4 @@
-# Claude Code 工作机制（四）：Skills 与 Commands——能力的渐进加载、调用与分发
+# Claude Code 工作机制（四）：Skills——能力的渐进加载、调用与分发
 
 > 本文以 Claude Code 2.1.246、[官方 Skills 文档](https://code.claude.com/docs/en/skills)和实际 API 请求为基准，说明 Skills 如何被发现、选择、加载和执行。文中的请求截图来自一个最小只读样本；示例不依赖任何特定业务项目。
 >
@@ -6,7 +6,7 @@
 > - [（一）请求结构全解](Claude-Code-Context-1)
 > - [（二）Agent Loop 与运行时机制](Claude-Code-Context-2)
 > - [（三）上下文压缩](Claude-Code-Context-3)
-> - **（四）Skills 与 Commands** ← 本文
+> - **（四）Skills 技能系统** ← 本文
 > - [（五）Memory 记忆系统](Claude-Code-Context-5)
 > - [（六）Task 任务与后台通知](Claude-Code-Context-6)
 > - [（七）Plan Mode 与用户确认](Claude-Code-Context-7)
@@ -149,7 +149,6 @@ Skill 可以接收参数、引用文件，也可以在模型看到正文前执�
 | Plugin | Plugin 包中的 `skills/` | 随插件安装和升级 |
 | Enterprise | 组织管理的 Skills | 统一下发与策略控制 |
 | Synced | 从 Claude.ai、Cowork 或云端同步 | 跨设备或跨产品复用 |
-| Commands 兼容层 | `.claude/commands/*.md` | 旧式单文件斜杠命令 |
 
 目录作用域会进入 Skill 的身份判断。当前 `Skill` 工具说明给出的例子是 `apps/web:deploy`：当作用域版和无作用域版同名时，模型应优先选择包含当前工作文件的、更具体的版本。
 
@@ -175,7 +174,29 @@ Plugin Skill 使用 `plugin:skill` 命名空间，避免不同插件之间直接
 
 Claude Code 不会把所有已安装 Skill 的全文永久放进 System Prompt。它先组装一个名称与描述列表，模型据此判断当前任务是否与某项能力匹配。
 
-在 Claude Code 2.1.246 的请求中，这个列表出现在独立的 `role: "system"` 消息里：
+这层渐进加载机制没有改变，但列表在 API 请求中的载体发生过一次明确演进。
+
+在 2.1.148.944 样本中，Claude Code 把 Skill 列表包装在 `<system-reminder>` 中，放进会话第一条 `role: "user"` 消息的首个 text block：
+
+```json
+{
+  "role": "user",
+  "content": [
+    {
+      "type": "text",
+      "text": "<system-reminder>\nThe following skills are available for use with the Skill tool:\n\n- code-review: Review the current diff...\n</system-reminder>"
+    },
+    {
+      "type": "text",
+      "text": "用户实际输入的内容"
+    }
+  ]
+}
+```
+
+这里的 `system-reminder` 只是文本标签；从 Messages API 的角色结构看，整条消息仍然是 user。后续请求会继续携带这条历史消息，所以模型每轮都能看到 Skill 索引，但并不是每个最新 user 消息都重新附带一份。
+
+在已观测到的 2.1.233 和 2.1.246 请求中，Claude Code 启用了 `mid-conversation-system-2026-04-07` Beta，并把同一份索引改为独立的 `role: "system"` 消息：
 
 ```json
 {
@@ -184,7 +205,9 @@ Claude Code 不会把所有已安装 Skill 的全文永久放进 System Prompt�
 }
 ```
 
-它不是 System Prompt 顶层 `system` 字段的一部分，也不是固定插入“首条 user message”的文本块。这里沿用了[第二章](Claude-Code-Context-2)介绍的中途 `role: "system"` 通告机制。
+它仍然不是请求顶层的 System Prompt，而是 `messages` 中途出现的 system 消息。相比用 user 消息承载 `<system-reminder>`，新结构在协议层直接表达了“这是运行时系统通告”，也让 Skill、Agent 列表和日期变化等信息可以在会话过程中按需更新。这里沿用了[第二章](Claude-Code-Context-2)介绍的中途 `role: "system"` 通告机制。
+
+现有证据只能把切换区间限定在 2.1.148.944 之后、2.1.233 及之前；官方 Changelog 没有标出首次启用它的具体 Claude Code 版本。Beta 名称中的日期是协议标识的一部分，不能直接当作客户端上线日期。
 
 ### 4.2 列表有动态预算
 
@@ -300,38 +323,7 @@ Supporting files 不等于自动全文注入。模型通常先获得 `SKILL.md`�
 
 ---
 
-## 7. Commands 为什么应该并入 Skills 讨论
-
-Claude Code 仍兼容 `.claude/commands/*.md`，但官方已经把 Custom Commands 归入 Skills 的用户体验，并推荐新能力使用 `skills/<name>/SKILL.md`。
-
-| 维度 | Commands 兼容格式 | Skills 推荐格式 |
-|------|-------------------|-----------------|
-| 位置 | `.claude/commands/deploy.md` | `.claude/skills/deploy/SKILL.md` |
-| 用户入口 | `/deploy` | `/deploy` |
-| 组织方式 | 单 Markdown 文件 | 独立目录 |
-| Supporting files | 不适合 | 原生适合脚本、参考资料和资源 |
-| 渐进披露 | 内容集中在单文件 | 入口与长资料可分层加载 |
-| 新项目建议 | 仅为兼容或极简命令保留 | 默认选择 |
-
-这不是说 `/deploy` 这样的斜杠命令消失了，而是“斜杠命令”从一种独立扩展机制，变成了调用 Skill 的一个界面。
-
-迁移通常只需要把：
-
-```text
-.claude/commands/deploy.md
-```
-
-改成：
-
-```text
-.claude/skills/deploy/SKILL.md
-```
-
-然后补齐 `name`、面向触发场景的 `description`，再把脚本与长资料拆到同目录。已有 Commands 不必为了形式立刻重写，但新能力没有必要继续建立在旧目录上。
-
----
-
-## 8. Plugin 是分发层，不是 Skill 的同义词
+## 7. Plugin 是分发层，不是 Skill 的同义词
 
 Skill 描述一项能力，Plugin 则负责把多种扩展组件打成可安装和升级的包。一个 Plugin 可以同时包含：
 
@@ -354,7 +346,7 @@ Plugin Skill 使用命名空间，便于第三方分发；但 Skill 的加载、
 
 ---
 
-## 9. Skills、Memory、MCP、Hooks、Agents 的边界
+## 8. Skills、Memory、MCP、Hooks、Agents 的边界
 
 这些机制经常同时出现，但解决的不是同一个问题：
 
@@ -382,9 +374,9 @@ Memory 不应和 Skill 合并：Memory 保存“过去发生了什么或用户�
 
 ---
 
-## 10. 协议证据附录
+## 9. 协议证据附录
 
-### 10.1 `Skill` 工具说明的关键信息
+### 9.1 `Skill` 工具说明的关键信息
 
 当前工具定义明确给模型四条规则：
 
@@ -417,7 +409,7 @@ Skill 是用户或项目为特定任务准备的一组打包指令，例如部�
 
 </details>
 
-### 10.2 本次最小样本的前后变化
+### 9.2 本次最小样本的前后变化
 
 | 阶段 | 请求或响应中出现的内容 |
 |------|------------------------|
@@ -428,14 +420,14 @@ Skill 是用户或项目为特定任务准备的一组打包指令，例如部�
 
 为了让证据只验证加载机制，测试请求明确要求不要修改文件；截图只展示 Skill 调用和正文加载，没有展示本机的全局指令或私有 Skill 列表。
 
-### 10.3 哪些是确定事实
+### 9.3 哪些是确定事实
 
 | 结论 | 依据 |
 |------|------|
 | Skills 遵循 Agent Skills 格式，并有 Claude Code 扩展字段 | 官方文档 |
-| Commands 仍兼容，但新能力推荐使用 Skills 目录 | 官方文档 |
 | Skill 列表有动态总预算，不应写死会话数量和总字符 | 官方文档与当前设置定义 |
 | 已监视目录中的 Skill 变更无需重启；启动后首次创建顶级 skills 目录需要重启 | 官方文档 |
+| 2.1.148.944 通过 user `<system-reminder>` 携带 Skill 索引 | 历史请求 |
 | 2.1.246 把列表放在独立 `role:"system"` 消息中 | 当前请求 |
 | 明确按名称请求时，模型会输出 `Skill` tool call | 当前响应 |
 | 本样本的完整正文在下一请求中以 user text 出现 | 当前请求 |
