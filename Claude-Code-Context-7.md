@@ -78,21 +78,26 @@ You will be notified when it completes.
 
 ```mermaid
 sequenceDiagram
+    participant U as User
     participant M as Model
     participant H as Claude Code Runtime
     participant P as Background Process
 
-    M->>H: Bash(run_in_background=true)
-    H->>P: start process
-    H-->>M: task ID + output-file
-    Note over M,H: Agent Loop 暂时结束或继续其他工作
-    P-->>H: exit code + output ready
-    H-->>M: task-notification
-    M->>H: Read(output-file)
-    H-->>M: stdout / stderr
+    M->>H: 1. Bash(run_in_background=true)
+    H->>P: 2. 启动后台进程
+    H-->>M: 3. 立即返回 task ID + output-file
+    Note over M,H: 当前 Agent Loop 可结束，也可继续其他工作
+    P-->>H: 4. 进程退出，输出文件就绪
+    H-->>M: 5. task-notification 触发新的模型请求
+    M->>H: 6. Read(output-file)
+    H-->>M: 7. 返回 stdout / stderr
+    M-->>H: 8. 解释结果，生成回复或决定下一步
+    H-->>U: 9. 向用户展示模型回复
 ```
 
-本例完成通知中包含 `task-id`、原 Bash 的 `tool-use-id`、`output-file`、`status` 和摘要。模型随后使用 `Read` 读到了 `BACKGROUND_READY`，没有调用已经弃用的 `TaskOutput`。
+这条链路分成两个 Agent Loop：第 1–3 步属于启动后台任务的当前轮；第 5 步由 Runtime 在进程退出后发起一轮新的模型请求。Runtime 先提供“任务已经结束、输出在哪里”的运行时事实，模型再在第 6–8 步读取并解释完整结果。
+
+本例完成通知中包含 `task-id`、原 Bash 的 `tool-use-id`、`output-file`、`status` 和摘要。模型随后使用 `Read` 读到了 `BACKGROUND_READY`，没有调用已经弃用的 `TaskOutput`。终端可能在第 5 步就显示任务完成状态，但“测试为什么失败”“下一步应该做什么”这类语义结论，要到模型处理后才会在第 9 步呈现。
 
 ### 3.1 通知原文
 
