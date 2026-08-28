@@ -9,7 +9,7 @@
 > - [（四）Skills 技能系统](Claude-Code-Context-4)
 > - **（五）Agent 子代理** ← 本文
 > - [（六）Memory 记忆系统](Claude-Code-Context-6)
-> - [（七）Task 任务与后台通知](Claude-Code-Context-7)
+> - [（七）后台执行、监控与调度](Claude-Code-Context-7)
 > - [（八）Plan Mode 与用户确认](Claude-Code-Context-8)
 > - [（九）MCP 集成](Claude-Code-Context-9)
 

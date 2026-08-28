@@ -10,7 +10,7 @@
 > - [（四）Skills 技能系统](Claude-Code-Context-4)
 > - [（五）Agent 子代理](Claude-Code-Context-5)
 > - [（六）Memory 记忆系统](Claude-Code-Context-6)
-> - [（七）Task 任务与后台通知](Claude-Code-Context-7)
+> - [（七）后台执行、监控与调度](Claude-Code-Context-7)
 > - **（八）Plan Mode 与用户确认** ← 本文
 > - [（九）MCP 集成](Claude-Code-Context-9)
 
@@ -62,7 +62,7 @@ Plan Mode = 先 **EnterPlanMode**，在 `~/.claude/plans/*.md` 写计划，可�
 }
 ```
 
-Turn 33 同轮 **Opus**、`tools=26` 恢复；Turn 35 即开始 TaskCreate 批量任务（见 [（七）§3](Claude-Code-Context-7#3-taskcreate--taskupdate-运行时形态)；终端 checklist UI 见 [（七）§3.2](Claude-Code-Context-7#32-状态流转session-2a7e379a-turn-3699)）。
+Turn 33 同轮 **Opus**、`tools=26` 恢复；Turn 35 随即批量调用 TaskCreate。这里记录的是该样本当时的真实行为；当前新模型默认已不再提供 checklist 工具，见[第七章](Claude-Code-Context-7)。
 
 ### 1.4 Plan 阶段的特殊请求（Turn 17 / 19 / 23）
 
@@ -104,7 +104,7 @@ T30–31 Opus  Bash/Read       ← 主 loop 继续充实计划
 T32  Opus  Write → plans/*.md
 T33  Opus  ExitPlanMode
 T34  Sonnet metadata（短 JSON，见（二））
-T35  Opus  TaskCreate ×5
+T35  Opus  TaskCreate ×5      ← 该样本行为；当前新模型默认不提供
 ```
 
 `trace_200510` 同类片段（Turn 30–42）：
@@ -179,7 +179,7 @@ stateDiagram-v2
     PlanWrite --> Ask: AskUserQuestion（可选）
     Ask --> PlanWrite: 答案 → Edit 计划
     PlanWrite --> PlanExit: ExitPlanMode
-    PlanExit --> Coding: TaskCreate / 正常编码
+    PlanExit --> Coding: 正常编码（该样本随后 TaskCreate）
 ```
 
 Plan Mode **不替换** [（二）](Claude-Code-Context-2) 的 stop_reason 模型；只是在 loop 内多一段「只允许改 plan 文件 / 问答」的行为约束（具体约束在 EnterPlanMode 后的 system 或 tool 描述中，trace 未单独 diff system block——Turn 11 vs 12 的 system 长度相同 27740 chars）。
@@ -216,6 +216,6 @@ Plan Mode **不替换** [（二）](Claude-Code-Context-2) 的 stop_reason 模�
 
 ## 上一篇 / 下一篇 / 系列索引
 
-- [（七）Task 任务与后台通知](Claude-Code-Context-7)
+- [（七）后台执行、监控与调度](Claude-Code-Context-7)
 - [（九）MCP 集成](Claude-Code-Context-9)
 - [系列索引](Claude-Code-Context-Index)

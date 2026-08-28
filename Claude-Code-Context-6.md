@@ -9,7 +9,7 @@
 > - [（四）Skills 技能系统](Claude-Code-Context-4)
 > - [（五）Agent 子代理](Claude-Code-Context-5)
 > - **（六）Memory 记忆系统** ← 本文
-> - [（七）Task 任务与后台通知](Claude-Code-Context-7)
+> - [（七）后台执行、监控与调度](Claude-Code-Context-7)
 > - [（八）Plan Mode 与用户确认](Claude-Code-Context-8)
 > - [（九）MCP 集成](Claude-Code-Context-9)
 
@@ -405,5 +405,5 @@ fork 看见主 Memory，是“继承整段父上下文”的结果，不是 Memo
 ## 上一篇 / 下一篇 / 系列索引
 
 - [（五）Agent 子代理](Claude-Code-Context-5)
-- [（七）Task 任务与后台通知](Claude-Code-Context-7)
+- [（七）后台执行、监控与调度](Claude-Code-Context-7)
 - [系列索引](Claude-Code-Context-Index)
