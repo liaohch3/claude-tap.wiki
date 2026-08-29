@@ -142,6 +142,36 @@ Do NOT interpret this as user acknowledgement, confirmation, or response to any 
 }
 ```
 
+Monitor 的关键不是“后台进程最后完成了”，而是**后台进程每产生一个有效事件，Runtime 都可以重新发起一次模型请求**：
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant M as Model
+    participant H as Claude Code Runtime
+    participant P as Monitor Process
+
+    M->>H: 1. Monitor(command)
+    H->>P: 2. 启动监控进程
+    H-->>M: 3. 立即返回 runtime task ID
+    Note over M,H: 当前 Agent Loop 可结束，也可继续其他工作
+
+    P-->>H: 4. stdout 输出 EVENT_ONE
+    H-->>M: 5. EVENT_ONE 通知触发新的模型请求
+    M-->>H: 6. 处理事件：回复或调用其他工具
+
+    P-->>H: 7. stdout 输出 EVENT_TWO
+    H-->>M: 8. EVENT_TWO 通知再次触发模型请求
+    M-->>H: 9. 再次处理事件
+
+    P-->>H: 10. 进程退出，事件流结束
+    H-->>M: 11. stream-ended 通知再次触发模型请求
+    M-->>H: 12. 判断监控已结束，生成总结或下一步
+    H-->>U: 13. 向用户展示模型输出
+```
+
+第 5、8、11 步是三次独立的 Agent Loop 唤醒，并不是同一条 API 响应持续流向模型。如果事件到达时模型仍在处理上一轮，Runtime 会等待可以继续时再把事件送入后续请求。
+
 实际得到三次运行时事件：
 
 ```text
@@ -151,7 +181,7 @@ Do NOT interpret this as user acknowledgement, confirmation, or response to any 
    <summary>Monitor "Emit two monitor events" stream ended</summary>
 ```
 
-三次事件分别进入后续请求，所以模型能在两个事件之间做判断，而不必等 Monitor 结束后一次性读取全部输出。CLI 的结构化结果还把这些自动轮次标记为：
+三次事件分别进入后续请求，所以模型能在两个事件之间做判断，而不必等 Monitor 结束后一次性读取全部输出。模型处理某个事件后，既可能向用户输出进度，也可能直接调用其他工具；第 13 步不是唯一可能出现用户可见内容的时刻。CLI 的结构化结果还把这些自动轮次标记为：
 
 ```json
 {
@@ -170,7 +200,7 @@ Do NOT interpret this as user acknowledgement, confirmation, or response to any 
 
 ### 4.1 Monitor 不等于后台日志文件
 
-Monitor 启动后同样返回 runtime task ID 和 output file，但二者用途不同：
+Monitor 启动时返回 runtime task ID；事件流结束时的通知还会提供 output file。二者用途不同：
 
 - stdout 的有效行负责产生即时事件；
 - stderr 和完整运行记录保留在 output file；
