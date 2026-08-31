@@ -1,7 +1,7 @@
-# Claude Code 工作机制（八）：Plan Mode 与用户确认
+# Claude Code 工作机制（八）：Plan Mode 与人工审批
 
-> 本文拆解 **EnterPlanMode / ExitPlanMode** 计划模式，以及 **AskUserQuestion** 结构化问答在 trace 里的完整往返。
-> 日志来源：使用 Claude Code 开发 [WyckoffAgent](https://github.com/YoungCan-Wang/WyckoffTradingAgent) 时的会话——`session-2a7e379a`（活跃会话，含 Enter+Exit 完整闭环）、`trace_200510.jsonl`（108 次，含 Enter + AskUserQuestion + 计划文件写入）。
+> 本章讨论 Plan Mode 如何限制执行、如何把计划交给用户审批，以及它与 `AskUserQuestion` 的边界。
+> 机制说明以 Claude Code 官方文档为基线；协议外形来自 Claude Code **2.1.250** 的受控 trace。
 >
 > **系列目录**：
 > - [（一）请求结构全解](Claude-Code-Context-1)
@@ -11,206 +11,277 @@
 > - [（五）Agent 子代理](Claude-Code-Context-5)
 > - [（六）Memory 记忆系统](Claude-Code-Context-6)
 > - [（七）后台执行、监控与调度](Claude-Code-Context-7)
-> - **（八）Plan Mode 与用户确认** ← 本文
+> - **（八）Plan Mode 与人工审批** ← 本文
 > - [（九）MCP 集成](Claude-Code-Context-9)
 
 ---
 
 ## 一句话总结
 
-Plan Mode = 先 **EnterPlanMode**，在 `~/.claude/plans/*.md` 写计划，可选 **AskUserQuestion** 收集选项，再 **ExitPlanMode** 回到正常编码；计划阶段可以调用 **Agent 子代理**协助调研。历史样本中的子代理使用 Sonnet，但这不是当前固定规则，完整机制见[第五章](Claude-Code-Context-5)。
+**Plan Mode 首先是一种权限模式。** 它允许 Claude Code 阅读、搜索和规划，但把“开始修改”留在用户批准计划之后；`EnterPlanMode` 与 `ExitPlanMode` 是交互式 Agent Loop 进入规划阶段、提交计划审批的两个协议入口，不是 Plan Mode 的全部定义。
 
 ---
 
-## 1. EnterPlanMode / ExitPlanMode
+## 1. Plan Mode 到底改变了什么
 
-### 1.1 进入（`session-2a7e379a` Turn 11）
+官方对 Plan Mode 的描述很直接：Claude 可以读取文件、运行用于探索的命令并形成计划，但不会修改源代码。用户批准计划后，会话退出 Plan Mode，切换到审批选项指定的权限模式，Claude 才开始执行。
 
-![EnterPlanMode — Turn 11 工具定义与后续 Agent 子循环](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-enter-plan-mode.png)
+因此要把三个概念分开：
+
+| 概念 | 作用 |
+|------|------|
+| **Plan Mode** | 当前会话的权限状态，约束哪些动作可以执行 |
+| **EnterPlanMode** | 模型在交互式会话中请求进入规划阶段 |
+| **ExitPlanMode** | 模型展示计划并请求用户批准离开规划阶段 |
+
+Plan Mode 不是“模型承诺暂时不写代码”。约束由 Claude Code Runtime 执行，并通过运行时提示、工具可用性和权限检查共同生效。
+
+### 1.1 三种进入方式
+
+当前官方文档给出三种常用入口：
+
+- 在交互式 CLI 中按 `Shift+Tab` 切换到 Plan Mode；
+- 在单条输入前使用 `/plan`；
+- 启动时指定 `claude --permission-mode plan`。
+
+用户也可以再次按 `Shift+Tab` 离开 Plan Mode，不必先批准某份计划。换句话说，**权限模式切换**和**计划审批**有关联，但不是同一个动作。
+
+### 1.2 计划文件不是协议本体
+
+在本章的 2.1.250 交互样本中，进入 Plan Mode 后的运行时提示确实给出了一条计划文件路径：
+
+```text
+/Users/youngcan/.claude/plans/hello-txt-plan-snappy-squirrel.md
+```
+
+但本次模型没有写入该文件，而是直接在回复中给出两步计划并调用 `ExitPlanMode`；审批界面仍然正常出现。由此可以确认：
+
+> `plans/*.md` 是当前实现可使用的计划载体，但“写出某个随机文件名”不是 `ExitPlanMode` 协议成立的必要条件。
+
+因此，本章不再把随机 slug、固定目录或“必须先 Write 计划文件”当作 Plan Mode 的定义。
+
+---
+
+## 2. 交互式审批的完整闭环
+
+受控样本：
+
+- claude-tap session：`1f11ebbd-8396-46c4-874c-2e4b3ef35148`
+- Claude Code session：`fe01fb06-3469-422a-98ff-77b1bb50065a`
+- Claude Code：`2.1.250`
+- 场景：空 Git 仓库，只要求为新增 `hello.txt` 制定两步计划
+
+### 2.1 先后顺序
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant R as Claude Code Runtime
+    participant M as 主模型
+
+    U->>R: 要求先规划，再提交审批
+    R->>M: 普通消息请求
+    M-->>R: tool_use: EnterPlanMode {}
+    R->>M: tool_result: Entered plan mode
+    M-->>R: Bash（只读探索）
+    R->>M: tool_result（仓库状态）
+    M-->>R: 计划文本 + ExitPlanMode {}
+    R-->>U: 显示 Exit plan mode? 审批界面
+    U->>R: Yes，切换到 Manual Mode
+    R->>M: approved tool_result + Exited Plan Mode system 消息
+    M-->>R: Write hello.txt
+    R-->>U: 再次显示文件写入权限提示
+```
+
+这条链路中共有六次 API 请求：Turn 1 是标题旁路请求，Turn 4 是安全监控旁路请求；主 Agent Loop 的关键动作位于 Turn 2、3、5、6。
+
+| Turn | 模型侧动作 | Runtime 侧结果 |
+|------|------------|----------------|
+| 2 | `EnterPlanMode {}` | 进入规划阶段 |
+| 3 | 只读 `Bash` | 返回空仓库状态 |
+| 5 | 计划文本 + `ExitPlanMode {}` | 阻塞并显示计划审批界面 |
+| 6 | 收到批准结果后调用 `Write` | 触发独立的文件权限提示 |
+
+### 2.2 EnterPlanMode 的结果如何回注
+
+模型调用：
 
 ```json
 {
+  "type": "tool_use",
   "name": "EnterPlanMode",
   "input": {}
 }
 ```
 
-- 主 loop 仍为 **Opus**，`tools=26`
-- `input` 为空对象
-- 进入后下一 turn 可立刻调用 **Agent** 做调研（Turn 12 连续 2 个 Agent）
-
-### 1.2 计划文件写入（Turn 32）
+下一次请求中，Runtime 把状态变化作为 `tool_result` 回给模型：
 
 ```json
 {
-  "name": "Write",
-  "input": {
-    "file_path": "/Users/youngcan/.claude/plans/snoopy-enchanting-candle.md",
-    "content": "# Plan: Intraday Analysis Module\n\n## Context\n..."
-  }
+  "role": "user",
+  "content": [
+    {
+      "type": "tool_result",
+      "content": "Entered plan mode. You should now focus on exploring the codebase and designing an implementation approach."
+    }
+  ]
 }
 ```
 
-计划路径模式：`~/.claude/plans/{形容词}-{形容词}-{名词}.md`（随机 slug，与 `trace_200510` 的 `twinkling-baking-corbato.md` 同型）。
+同一请求的上下文还包含 `Plan mode is active` 开头的运行时指令，明确限制源代码修改，并要求最终通过 `ExitPlanMode` 提交计划。这说明 **tool result 告知动作已完成，运行时指令定义进入后的行为边界**。
 
-### 1.3 退出（Turn 33）
+### 2.3 ExitPlanMode 的批准如何回注
+
+Turn 5 中，模型先输出计划文本，再调用：
 
 ```json
 {
+  "type": "tool_use",
   "name": "ExitPlanMode",
   "input": {}
 }
 ```
 
-Turn 33 同轮 **Opus**、`tools=26` 恢复；Turn 35 随即批量调用 TaskCreate。这里记录的是该样本当时的真实行为；当前新模型默认已不再提供 checklist 工具，见[第七章](Claude-Code-Context-7)。
+Claude Code 随后向用户显示审批界面。本例选择：
 
-### 1.4 Plan 阶段的特殊请求（Turn 17 / 19 / 23）
+```text
+Exit plan mode?
+Claude wants to exit plan mode
 
-`session-2a7e379a` 在 Plan 期间出现 **`tools=0`、`messages=1`** 的 Opus 请求——user 块为**单文件大段源码**（如 `tail_buy_job.py` 全文），响应 usage 有 input、**content 为空或未完整入库**。
-
-推断（⚠️ 高置信）：Plan Mode 下的 **只读审阅轮**——把文件内容当作 user message 送进模型，且**暂时卸掉 tools**，避免误改代码。精确触发条件 trace 未标注。
-
-### 1.5 Plan 阶段主动 Read AGENTS.md（`session-2a7e379a` T30–31）
-
-Wyckoff 项目把 **`AGENTS.md` 标为 canonical quality spec**，但 [（一）§4.4.1](Claude-Code-Context-1#441-claudemd-指令claudemd) 已证实：`# claudeMd` **只 inline 仓库根 `CLAUDE.md`**，不会自动附带 `Contents of .../AGENTS.md`。
-
-Claude Code TUI 在 Plan 阶段可见模型并行 Read 业务代码与规范文件（与 trace Turn 30–31 一致）：
-
-![Plan 阶段 Read tail_buy_strategy、CLAUDE.md、AGENTS.md](https://raw.githubusercontent.com/wiki/liaohch3/claude-tap/assets/claude-code-context/claude-code-plan-read-agents.png)
-
-Plan 收尾写计划文件前，主 loop Opus 会 **主动 Read**：
-
-| Turn | 工具 | 目标 | 说明 |
-|------|------|------|------|
-| 30 | Bash | `head -5 .../AGENTS.md` + `grep def ... tail_buy_strategy.py` | 快速确认规范存在、函数规模 |
-| 30 | Read | `core/tail_buy_strategy.py` offset 157 limit 110 | 分钟线相关 `_ensure_intraday_df` 等 |
-| 31 | Read | `AGENTS.md` limit 50 | 质量规范前 50 行进 `tool_result` |
-
-Turn 32 随即 **Write** `~/.claude/plans/snoopy-enchanting-candle.md`（Intraday Analysis Module 计划），Turn 33 **ExitPlanMode**。
-
-**含义**：当 CLAUDE.md 只 *引用* AGENTS.md 而不 inline 全文时，Plan / 编码阶段模型常通过 **Read** 补全规范——这与 claude-tap 自身每轮自动注入 `.claude/CLAUDE.md`（内文含 AGENTS 链接）是同一模式的两面：**引用在 claudeMd，全文靠 Read**。
-
----
-
-## 2. Plan 与 Agent 子循环的时序
-
-`session-2a7e379a` Turn 11–33 简化：
-
-```
-T11  Opus  EnterPlanMode
-T12  Opus  Agent ×2          ← 启动子 agent
-T13–29 Sonnet/Opus 交替      ← 子 loop（tools=17）+ 偶发 tools=0 审阅
-T30–31 Opus  Bash/Read       ← 主 loop 继续充实计划
-T32  Opus  Write → plans/*.md
-T33  Opus  ExitPlanMode
-T34  Sonnet metadata（短 JSON，见（二））
-T35  Opus  TaskCreate ×5      ← 该样本行为；当前新模型默认不提供
+1. Yes, and switch to default (ask each time) for this session
+2. No, keep planning
 ```
 
-`trace_200510` 同类片段（Turn 30–42）：
-
-```
-T30 EnterPlanMode
-T31 Agent → T32–39 Sonnet 子循环（Explore L4）
-T40 Write 计划文件
-T41 AskUserQuestion
-T42 Edit 计划（基于用户答案）
-```
-
-**未观察到 ExitPlanMode**（108 条会话可能在退出 Plan 前结束，或用户手动切回）。完整 Enter→Exit 以 **`session-2a7e379a`** 为准。
-
----
-
-## 3. AskUserQuestion
-
-### 3.1 工具调用（`trace_200510` Turn 41）
+批准后的 Turn 6 同时出现两条运行时输入：
 
 ```json
 {
-  "name": "AskUserQuestion",
-  "input": {
-    "questions": [
-      {
-        "question": "L2 的「加速突破」通道标签应该归入哪个 track？...",
-        "header": "Track 归属",
-        "options": [
-          { "label": "trend_channel_tags (Recommended)", "description": "..." },
-          { "label": "accum_channel_tags", "description": "..." },
-          { "label": "两轨都算", "description": "..." }
-        ],
-        "multiSelect": false
-      },
-      {
-        "question": "L5 洗盘过滤的确认天数 exit_confirm_days 默认设多少？",
-        "header": "...",
-        "options": [ ... ]
-      }
-    ]
-  }
+  "role": "user",
+  "content": [
+    {
+      "type": "tool_result",
+      "content": "User has approved exiting plan mode. You can now proceed."
+    }
+  ]
 }
 ```
 
-特征：结构化 **单选/多选**，带 `header` + `options[].label/description`；可同时问多题。
+```json
+{
+  "role": "system",
+  "content": [
+    {
+      "type": "text",
+      "text": "## Exited Plan Mode\n\nYou have exited plan mode. You can now make edits, run tools, and take actions."
+    }
+  ]
+}
+```
 
-### 3.2 用户答案回到 messages（Turn 42 tool_result）
+这里的分工很清楚：
+
+- `tool_result` 回答这一次 `ExitPlanMode` 是否获批；
+- `role: "system"` 通告会话已经退出 Plan Mode，后续动作按新的权限状态执行。
+
+它沿用了[第二章](Claude-Code-Context-2)介绍的中途 `role: "system"` 运行时通告机制。
+
+### 2.4 批准计划，不等于批准后续所有工具
+
+本例批准退出后，TUI 状态从 `plan mode on` 切换为 `manual mode on`。模型随即调用 `Write hello.txt`，但 Runtime 又单独弹出文件写入权限提示；该操作被拒绝，仓库没有留下业务文件。
+
+所以 `ExitPlanMode` 的“批准”应准确理解为：
+
+> 用户允许结束规划阶段，并允许会话切换到所选权限模式开始执行。
+
+它不是一张覆盖后续所有工具的通行证。进入 Manual Mode 后，仍需逐项遵守 Manual Mode 的权限判断；若审批时选择其他模式，则按对应模式执行。
+
+---
+
+## 3. Headless `-p` 为什么看不到审批闭环
+
+官方文档说明 `--permission-mode plan` 同样可以与非交互式 `-p` 搭配。但“以 Plan Mode 运行”不等于“拥有交互式计划审批 UI”。
+
+2.1.250 受控样本：
+
+- claude-tap session：`e7da1a7a-1299-42f2-b690-490de8170e5b`
+- Claude Code session：`57082ec5-8d8a-428f-8497-86a7c5251953`
+- 启动方式：`claude -p --permission-mode plan ...`
+
+该会话中，模型能够调用 `Bash` 读取空仓库并输出文本计划，但请求的工具列表没有：
 
 ```text
-Your questions have been answered: "L2 的「加速突破」通道标签应该归入哪个 track？..."="trend_channel_tags (Recommended)", "L5 洗盘过滤的确认天数 exit_confirm_days 默认设多少？"="2天 (Recommended)". You can now continue with these answers in mind.
+EnterPlanMode
+ExitPlanMode
+AskUserQuestion
 ```
 
-- 答案以 **tool_result 纯文本** 注入，不是新的 user 打字
-- 推荐项带 `(Recommended)` 后缀（客户端默认选中？trace 未区分 UI 点击 vs 默认）
-- 下一轮 Opus 直接 **Edit** 计划文件（Turn 42）
+最终模型也明确报告没有可用的计划提交工具。这个样本支持的结论是：
 
-### 3.3 与 Permission 的关系
+| 能力 | 交互式 CLI | `-p --permission-mode plan` 本例 |
+|------|------------|---------------------------------|
+| 只读探索与规划约束 | 有 | 有 |
+| `EnterPlanMode` | 有 | 未暴露 |
+| `ExitPlanMode` 审批 UI | 有 | 未暴露 |
+| 输出文本计划 | 有 | 有 |
 
-本次 trace **未见** Allow/Deny 按钮文案进 API；AskUserQuestion 是 **计划/design 阶段** 的结构化选择题，与 Bash 危险命令权限弹窗是不同机制（后者在保留 trace 中证据较少，本篇不展开）。
-
----
-
-## 4. 与 Agent Loop 的关系
-
-```mermaid
-stateDiagram-v2
-    [*] --> Coding: Opus 主 loop
-    Coding --> PlanEnter: EnterPlanMode
-    PlanEnter --> Research: Agent → Sonnet 子循环
-    Research --> PlanWrite: Write ~/.claude/plans/*.md
-    PlanWrite --> Ask: AskUserQuestion（可选）
-    Ask --> PlanWrite: 答案 → Edit 计划
-    PlanWrite --> PlanExit: ExitPlanMode
-    PlanExit --> Coding: 正常编码（该样本随后 TaskCreate）
-```
-
-Plan Mode **不替换** [（二）](Claude-Code-Context-2) 的 stop_reason 模型；只是在 loop 内多一段「只允许改 plan 文件 / 问答」的行为约束（具体约束在 EnterPlanMode 后的 system 或 tool 描述中，trace 未单独 diff system block——Turn 11 vs 12 的 system 长度相同 27740 chars）。
+所以在 CI 或脚本里使用 Plan Mode 时，不能默认等待一个 TUI 审批框。非交互流程应自行设计后续阶段，例如把计划作为本次输出交给另一个人工或自动化门禁，而不是假设 `ExitPlanMode` 一定存在。
 
 ---
 
-## 5. 数据速查
+## 4. AskUserQuestion 不是计划审批
 
-| 指标 | session-2a7e379a | trace_200510 |
-|------|-------------|-------------|
-| EnterPlanMode | T11 | T30 |
-| ExitPlanMode | T33 | 无 |
-| AskUserQuestion | 无 | T41 |
-| 计划文件 | `snoopy-enchanting-candle.md` | `twinkling-baking-corbato.md` |
-| Plan 期间 Agent | T12 | T31 |
-| Plan 期间 Read AGENTS.md | T31（limit 50） | 无 |
-| claudeMd 路径 | `{repo}/CLAUDE.md` | 未观测 |
+`AskUserQuestion` 和 `ExitPlanMode` 都会暂停 Agent Loop 等待人，但语义不同。
+
+| 维度 | AskUserQuestion | ExitPlanMode |
+|------|-----------------|--------------|
+| 目的 | 澄清需求、让用户选择方案 | 提交计划并申请离开 Plan Mode |
+| 用户输入 | 选项、Other 自由文本或备注 | 批准并选择目标权限模式，或继续规划 |
+| 工具本身是否需要权限批准 | 否 | 是 |
+| 空闲超时 | 可配置 `askUserQuestionTimeout` | 计划审批不会因空闲自动通过 |
+| 是否改变权限模式 | 否 | 批准后会改变 |
+
+官方工具参考明确指出：`AskUserQuestion` 默认会一直等待用户回答；可以把 `askUserQuestionTimeout` 配置为 `60s`、`5m` 或 `10m`。但这个超时只适用于结构化问题，**权限提示（包括计划审批）不会因超时自动解决**。
+
+因此，模型若需要确认“方案 A 还是方案 B”，应使用 `AskUserQuestion`；计划已经完成、需要申请开始执行时，应使用 `ExitPlanMode`。不能用一个普通选择题替代权限审批。
+
+本章没有把未在 2.1.250 受控样本中重新跑通的答案回注格式写成当前实证；这里采用的是官方公开的行为边界。
 
 ---
 
-## 6. 可观测事实 vs 推断
+## 5. 与其他机制的边界
 
-| 结论 | 可信度 |
-|------|--------|
-| Enter/ExitPlanMode input 为空 `{}` | ✅ |
-| 计划写入 `~/.claude/plans/*.md` | ✅ |
-| Plan 期间可调用 Agent；历史样本中的子循环使用 Sonnet | ✅ 样本事实；模型不是固定规则 |
-| AskUserQuestion 答案经 tool_result 回注 | ✅ |
-| Plan 阶段可 Read AGENTS.md（非 claudeMd 注入） | ✅ session-2a7e379a T31 |
-| `tools=0` 单文件审阅轮为 Plan 专属 | ⚠️ 高置信推断 |
-| ExitPlanMode 后 system prompt 变化 | ❓ 未 diff 出差异 |
+### 5.1 与 Agent Loop
+
+Plan Mode 不建立第二套循环。模型仍然通过 `stop_reason: "tool_use"` 请求工具，Runtime 执行或等待用户输入，再把结果放入下一次请求；完整循环见[第二章](Claude-Code-Context-2)。
+
+### 5.2 与子代理
+
+Plan Mode 期间可以使用 Agent 做只读探索，但这不是进入 Plan Mode 的必要步骤。是否创建子代理取决于任务、Skill 指令和模型判断；子代理的上下文隔离与结果可信度问题见[第五章](Claude-Code-Context-5)。
+
+### 5.3 与普通工具权限
+
+Plan approval 只决定是否离开规划阶段、切换到哪个权限模式。退出后的 `Write`、`Edit`、`Bash` 等动作，仍由目标权限模式、权限规则、Hooks 和沙箱共同判断。
+
+---
+
+## 6. 证据分层
+
+| 结论 | 证据 |
+|------|------|
+| Plan Mode 是限制修改的权限模式 | ✅ 官方说明 |
+| 可通过 `Shift+Tab`、`/plan`、`--permission-mode plan` 进入 | ✅ 官方说明 |
+| `EnterPlanMode` 结果以 `tool_result` 回注 | ✅ 2.1.250 trace |
+| `ExitPlanMode` 批准后同时出现 approved `tool_result` 与 `role: "system"` 退出通告 | ✅ 2.1.250 trace |
+| 批准退出后，普通写工具仍可能再次请求权限 | ✅ 2.1.250 TUI + trace |
+| 计划文件是可用载体，不是审批协议的必要前置 | ✅ 2.1.250 受控样本 |
+| headless Plan Mode 本例不暴露 Enter / Exit / Ask 工具 | ✅ 2.1.250 trace；样本事实 |
+| `AskUserQuestion` 可超时，计划审批不会自动超时通过 | ✅ 官方说明 |
+
+### 官方资料
+
+- [Choose a permission mode](https://code.claude.com/docs/en/permission-modes)
+- [Tools reference](https://code.claude.com/docs/en/tools-reference)
 
 ---
 

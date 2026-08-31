@@ -36,7 +36,7 @@
 | [五](Claude-Code-Context-5) | Agent 子代理 | 触发来源、上下文隔离、前后台执行与结果回填 |
 | [六](Claude-Code-Context-6) | Memory 记忆系统 | MEMORY.md 索引注入、Write 落盘、跨会话持久化 |
 | [七](Claude-Code-Context-7) | 后台执行、监控与调度 | 后台 Bash、Monitor 事件流、Cron、ScheduleWakeup、task-notification |
-| [八](Claude-Code-Context-8) | Plan Mode 与用户确认 | EnterPlanMode → Agent 调研 → Write 计划 → ExitPlanMode |
+| [八](Claude-Code-Context-8) | Plan Mode 与人工审批 | 权限模式、Enter/Exit 审批闭环、headless 差异、AskUserQuestion 边界 |
 | [九](Claude-Code-Context-9) | MCP 集成 | 内置工具之外追加 `mcp__<server>__<tool>`、tool_use 往返 |
 
 ---
@@ -54,6 +54,7 @@ claude-tap Dashboard 中的真实会话列表（按时间倒序；**Traces** = A
 | `d4944d46` | （本系列的刷新工作本身） | 长会话（持续增长） | （一）（二），长会话基准 |
 | `0ad4a3b3` | 看一下PR 436是干什么的。 | 5 | （二）§4.1 标题预检 |
 | `91cf569f` / `1b4ba1ff` / `d49023dc` | 后台执行与调度的无业务标记受控样本 | 8 / 5 / 3 | （七），**2.1.250 基准** |
+| `1f11ebbd` / `e7da1a7a` | Plan Mode 交互审批 / headless 受控样本 | 6 / 3 | （八），**2.1.250 基准** |
 | `b0e2b5e8` | （blob 未保留，仅响应侧可用） | 138 | （二）参照 |
 | `trace_231138` | [Image] 我本地的tntcloude的节点都是超时… | 28 | （一）（二）（四） |
 | `trace_172109` | /Users/youngcan/.../mcp_server.py … | 568 | （二）（五）（八） |
@@ -79,7 +80,7 @@ claude-tap Dashboard 中的真实会话列表（按时间倒序；**Traces** = A
 
 | 机制 | 原因 |
 |------|------|
-| Permission 弹窗（Allow/Deny） | 所有 trace 中用户均未拒绝过工具调用 |
+| 普通工具拒绝后的下一轮回注 | （八）已观察到 `Write` 权限提示并拒绝，但拒绝后没有继续产生下一次主模型请求；计划审批的批准回注已经实证 |
 | Hooks 执行反馈 | 未配置 hooks 的会话 |
 | `ReadMcpResourceTool` 实际返回 | MCP server 未暴露 resources |
 | Streaming/SSE 中断恢复 | T117 观测到中断，但恢复机制未实锤 |
