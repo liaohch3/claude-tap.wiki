@@ -243,20 +243,61 @@ Cron 不等待某个进程，也不监听某个事件。它保存的是“**何�
 
 这里有一个值得保留的证据差异：2.1.250 的实际 `CronCreate` tool result 写的是 `Session-only (not written to disk, dies when Claude exits)`，并返回 `durable: false`；当前官方文档则明确写着未过期任务可随 `--resume` 恢复。现有样本没有执行一次完整的退出再 resume，因此本文只确认它**不是独立于会话的持久化调度器**，不根据一句返回文案继续推断恢复实现。
 
-## 6. ScheduleWakeup：它不是另一套通用 Cron
+## 6. ScheduleWakeup：只用于动态 `/loop`
 
-`ScheduleWakeup` 容易只看名字就误解。本章中的“调度”特指：用户使用**不带固定间隔的 `/loop`** 后，模型在每轮结束时选择下一次唤醒时间。
+先说结论：**`ScheduleWakeup` 不是一个可以独立使用的通用定时器。它只服务于“没有指定固定间隔”的动态 `/loop`。**
 
-它与 Cron 的分工是：
+两种 `/loop` 的执行机制不同：
 
-| | Cron | ScheduleWakeup |
-|--|------|----------------|
-| 谁定义节奏 | 用户给定 cron / 固定周期 | 模型每轮重新选择 60–3600 秒 |
-| 典型入口 | “每天 9 点检查”或 `/loop 5m ...` | `/loop 检查部署`（未给间隔） |
-| 下一轮内容 | `prompt` | 继续同一个 loop prompt |
-| 结束方式 | `CronDelete` 或到期 | `ScheduleWakeup { "stop": true }` |
+| 用户输入 | 调度方式 | 谁决定下一次时间 |
+|----------|----------|------------------|
+| `/loop 5m 检查部署` | `CronCreate` | 用户给定固定的 5 分钟周期 |
+| `/loop 检查部署` | `ScheduleWakeup` | 模型每一轮重新选择 60–3600 秒 |
 
-当前 trace 已捕获 `ScheduleWakeup` 的完整工具声明，但没有在这组受控样本中真正启动动态 `/loop`。因此上表中的运行规则来自 Anthropic 官方文档，协议侧只确认它确实被暴露给主 Agent；本文不伪造一次未发生的调用。
+动态 `/loop` 的生命周期是：
+
+```text
+1. 用户启动不带间隔的 /loop
+   ↓
+2. 模型完成本轮检查或处理
+   ↓
+3. 模型调用 ScheduleWakeup，选择下次延迟
+   ↓
+4. 当前 Agent Loop 结束，模型并不驻留等待
+   ↓
+5. 延迟到期后，Runtime 用同一个 loop prompt 重新调用模型
+   ↓
+6. 模型开始下一轮，并再次决定后续间隔
+```
+
+典型调用包含延迟、选择原因、要继续执行的 loop prompt，以及本轮是否没有新进展：
+
+```json
+{
+  "name": "ScheduleWakeup",
+  "input": {
+    "delaySeconds": 120,
+    "reason": "CI is still running",
+    "prompt": "检查部署",
+    "noop": true
+  }
+}
+```
+
+任务完成后，模型不再安排下一轮，而是调用：
+
+```json
+{
+  "name": "ScheduleWakeup",
+  "input": {
+    "stop": true
+  }
+}
+```
+
+因此它不能替代其他机制：后台命令完成由 Bash 的完成通知唤醒；事件变化由 Monitor 唤醒；普通的固定时间或固定周期任务使用 Cron。`ScheduleWakeup` 只回答动态 `/loop` 中的一个问题：**“这一轮做完了，我应该多久以后再醒？”**
+
+当前 trace 已捕获 `ScheduleWakeup` 的完整工具声明，但没有在这组受控样本中真正启动动态 `/loop`。以上运行规则来自 Anthropic 官方文档，协议侧只确认它被暴露给主 Agent；本文不把未发生的调用写成实测结果。
 
 ## 7. task-notification 到底是不是 user message
 
