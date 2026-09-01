@@ -17,7 +17,7 @@
 - [[（五）Agent 子代理|Claude-Code-Context-5]]
 - [[（六）Memory 记忆系统|Claude-Code-Context-6]]
 - [[（七）后台执行、监控与调度|Claude-Code-Context-7]]
-- [[（八）Plan Mode|Claude-Code-Context-8]]
+- [[（八）运行时控制面|Claude-Code-Context-8]]
 - [[（九）MCP 集成|Claude-Code-Context-9]]
 
 **Codex App 工作机制（9 篇）**

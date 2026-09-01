@@ -10,7 +10,7 @@
 > - [（五）Agent 子代理](Claude-Code-Context-5)
 > - [（六）Memory 记忆系统](Claude-Code-Context-6)
 > - **（七）后台执行、监控与调度** ← 本文
-> - [（八）Plan Mode 与用户确认](Claude-Code-Context-8)
+> - [（八）运行时控制面](Claude-Code-Context-8)
 > - [（九）MCP 集成](Claude-Code-Context-9)
 
 ---
@@ -386,5 +386,5 @@ Monitor → task ID → 事件流 → TaskStop（提前结束）
 ## 上一篇 / 下一篇 / 系列索引
 
 - [（六）Memory 记忆系统](Claude-Code-Context-6)
-- [（八）Plan Mode 与用户确认](Claude-Code-Context-8)
+- [（八）运行时控制面](Claude-Code-Context-8)
 - [系列索引](Claude-Code-Context-Index)
